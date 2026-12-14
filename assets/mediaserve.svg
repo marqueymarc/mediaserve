@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2f2720"/>
+      <stop offset="100%" stop-color="#191512"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c45a4a"/>
+      <stop offset="100%" stop-color="#873a30"/>
+    </linearGradient>
+    <linearGradient id="tab" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ede3d4"/>
+      <stop offset="100%" stop-color="#d2c3af"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS squircle base -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)" stroke="#4f4338" stroke-width="6"/>
+  <!-- Back folder/media layer -->
+  <path d="M104 156c0-18 14-32 32-32h86c11 0 21 5 27 14l14 20h113c18 0 32 14 32 32v40H104v-74z" fill="url(#tab)"/>
+  <!-- Front media card -->
+  <rect x="92" y="180" width="328" height="218" rx="34" fill="url(#card)"/>
+  <!-- Subtle inner highlight -->
+  <rect x="104" y="192" width="304" height="194" rx="24" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="4"/>
+  <!-- Photo/frame corner accents + centered play glyph -->
+  <circle cx="152" cy="240" r="14" fill="#faf8f3" fill-opacity="0.88"/>
+  <path d="M226 242c0-11 12-18 22-12l82 48c10 6 10 20 0 26l-82 48c-10 6-22-1-22-12v-98z" fill="#faf8f3"/>
+</svg>
