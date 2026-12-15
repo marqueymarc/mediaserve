@@ -2,6 +2,12 @@
 
 All notable changes to `mediaserve` are documented here.
 
+## [0.6.1] - 2026-12-15
+
+### Fixed
+- **Stable macOS TCC permissions:** `MediaServe.app` now spawns `python3` as a child process instead of `execv` in headless/LaunchAgent mode so it preserves `MediaServe.app`'s TCC identity, and `build-app.sh` automatically signs with any local `Apple Development` certificate (or `CODESIGN_IDENTITY`) so rebuilds/upgrades don't invalidate folder permissions.
+- **One-click Privacy Settings on blocked folders:** Added **Open Files & Folders Settings…** and **Open Full Disk Access…** buttons (`POST /<slug>/_api/open-privacy`, localhost-only) to the Folder Access Blocked page (plus auto-reload once granted and removed the duplicate message line).
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

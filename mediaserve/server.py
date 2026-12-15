@@ -261,7 +261,8 @@ def _offline_page(rt: RootRuntime, status_info: dict[str, Any], prefix: str, can
     can_mount = bool(status_info.get("can_mount"))
     needs_pw = bool(status_info.get("needs_passphrase"))
     state = status_info.get("state") or "unmounted"
-    heading = "Folder Access Blocked" if state == "permission_denied" else f"{label} — Unmounted"
+    is_perm = state == "permission_denied"
+    heading = "Folder Access Blocked" if is_perm else f"{label} — Unmounted"
     ap = app_prefix.rstrip("/")
     nav_html = (
         f'<div class="nav-links"><a class="link-btn" href="{html.escape(ap)}/?roots=1">⊞ Roots</a>'
@@ -269,6 +270,14 @@ def _offline_page(rt: RootRuntime, status_info: dict[str, Any], prefix: str, can
         if can_admin
         else ""
     )
+    perm_buttons = (
+        '<button id="open-files-privacy" class="primary" type="button">Open Files &amp; Folders Settings…</button>'
+        '<button id="open-fda-privacy" type="button">Open Full Disk Access…</button>'
+        if (is_perm and can_admin)
+        else ""
+    )
+    mount_btn_html = '<button id="request-mount" type="button">Request mount</button>' if can_mount else ""
+    status_init = "Waiting for permission…" if is_perm else "Waiting for volume…"
     return f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -307,8 +316,9 @@ output{{font-size:.9rem;color:var(--muted)}}
 <div class="top-row"><h1>{heading}</h1>{nav_html}</div>
 <p>{msg}</p>
 <div class="actions">
-{('<button id="request-mount" type="button">Request mount</button>' if can_mount else '')}
-<output id="status" role="status" aria-live="polite">{msg}</output>
+{perm_buttons}
+{mount_btn_html}
+<output id="status" role="status" aria-live="polite">{status_init}</output>
 </div>
 <div id="mount-panel" class="mount-panel" hidden>
 <label for="passphrase"><strong>Unlock volume</strong></label>
@@ -401,7 +411,28 @@ if (passInput) {{
     }}
   }});
 }}
-setInterval(check, 5000);
+const openFilesBtn = document.getElementById('open-files-privacy');
+const openFdaBtn = document.getElementById('open-fda-privacy');
+async function openPrivacyPane(pane) {{
+  status.textContent = 'Opening System Settings…';
+  try {{
+    const resp = await fetch(PREFIX + '_api/open-privacy', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{pane}}),
+    }});
+    const data = await resp.json().catch(() => ({{}}));
+    status.textContent = resp.ok
+      ? 'Enable MediaServe in System Settings — this page will reload automatically.'
+      : (data.error || 'Could not open System Settings.');
+  }} catch {{
+    status.textContent = 'Could not reach server.';
+  }}
+}}
+if (openFilesBtn) openFilesBtn.addEventListener('click', () => openPrivacyPane('files'));
+if (openFdaBtn) openFdaBtn.addEventListener('click', () => openPrivacyPane('all'));
+
+setInterval(check, 3000);
 </script>
 </html>
 """
@@ -685,6 +716,24 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             return
         if not self._check_root_acl(rt):
             self._send_json(403, {"error": "Forbidden."})
+            return
+
+        if sub_path == "/_api/open-privacy":
+            if not self._is_direct_localhost():
+                self._send_json(403, {"error": "Opening System Settings is only available on the host Mac."})
+                return
+            data = self._read_json_body() or {}
+            pane = str(data.get("pane") or "files")
+            url = (
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+                if pane == "all"
+                else "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+            )
+            try:
+                subprocess.Popen(["/usr/bin/open", url])
+                self._send_json(200, {"status": "ok"})
+            except OSError as exc:
+                self._send_json(500, {"error": str(exc)})
             return
 
         if sub_path == "/_api/mount":

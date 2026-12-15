@@ -114,6 +114,13 @@ if command -v clang >/dev/null 2>&1; then
 static NSString *gResDir = nil;
 static NSTask *gServerTask = nil;
 
+static void forwardChildSignal(int sig) {
+    (void)sig;
+    if (gServerTask && gServerTask.isRunning) {
+        [gServerTask terminate];
+    }
+}
+
 static NSString *configFilePath(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/MediaServe/config.json"];
 }
@@ -277,31 +284,38 @@ int main(int argc, const char *argv[]) {
         snprintf(res_dir, sizeof(res_dir), "%s/../Resources", macos_dir);
         gResDir = [NSString stringWithUTF8String:res_dir];
 
-        /* If invoked with explicit CLI subcommand arguments, exec python directly */
+        /* If invoked with explicit CLI subcommand arguments, run python as a child
+           process so MediaServe.app retains its macOS TCC identity (no execv handoff). */
         int user_args = 0;
         for (int i = 1; i < argc; i++) {
             if (strncmp(argv[i], "-psn_", 5) != 0) user_args++;
         }
         if (user_args > 0) {
-            const char *old_pp = getenv("PYTHONPATH");
-            char new_pp[PATH_MAX * 2];
-            if (old_pp && old_pp[0]) {
-                snprintf(new_pp, sizeof(new_pp), "%s:%s", res_dir, old_pp);
-            } else {
-                snprintf(new_pp, sizeof(new_pp), "%s", res_dir);
-            }
-            setenv("PYTHONPATH", new_pp, 1);
-            char **nargv = calloc((size_t)(user_args + 4), sizeof(char *));
-            int idx = 0;
-            nargv[idx++] = "/usr/bin/python3";
-            nargv[idx++] = "-m";
-            nargv[idx++] = "mediaserve";
+            NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+            NSString *oldPP = env[@"PYTHONPATH"];
+            env[@"PYTHONPATH"] = (oldPP && oldPP.length > 0)
+                ? [NSString stringWithFormat:@"%@:%@", gResDir, oldPP]
+                : gResDir;
+            NSMutableArray<NSString *> *pyArgs = [NSMutableArray arrayWithObjects:@"-m", @"mediaserve", nil];
             for (int i = 1; i < argc; i++) {
-                if (strncmp(argv[i], "-psn_", 5) != 0) nargv[idx++] = (char *)argv[i];
+                if (strncmp(argv[i], "-psn_", 5) != 0) {
+                    [pyArgs addObject:[NSString stringWithUTF8String:argv[i]]];
+                }
             }
-            nargv[idx] = NULL;
-            execv("/usr/bin/python3", nargv);
-            return 1;
+            NSTask *task = [[NSTask alloc] init];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
+            task.arguments = pyArgs;
+            task.environment = env;
+            gServerTask = task;
+            signal(SIGTERM, forwardChildSignal);
+            signal(SIGINT, forwardChildSignal);
+            NSError *err = nil;
+            if (![task launchAndReturnError:&err]) {
+                fprintf(stderr, "Failed to launch python3: %s\n", [[err localizedDescription] UTF8String]);
+                return 1;
+            }
+            [task waitUntilExit];
+            return task.terminationStatus;
         }
 
         NSApplication *app = [NSApplication sharedApplication];
@@ -363,7 +377,15 @@ fi
 chmod +x "$MACOS_DIR/MediaServe"
 
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+  SIGN_ID="${CODESIGN_IDENTITY:-}"
+  if [[ -z "$SIGN_ID" ]] && command -v security >/dev/null 2>&1; then
+    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}' || true)"
+  fi
+  if [[ -n "$SIGN_ID" ]]; then
+    codesign --force --deep --sign "$SIGN_ID" "$APP_DIR" >/dev/null 2>&1 && echo "Signed with $SIGN_ID (stable TCC identity)" || codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+  else
+    codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+  fi
 fi
 
 echo "Built $APP_DIR (v${VERSION})"
