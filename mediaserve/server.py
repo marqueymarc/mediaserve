@@ -281,7 +281,10 @@ def _offline_page(rt: RootRuntime, status_info: dict[str, Any], prefix: str, can
     return f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{heading}</title>
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png">
@@ -1065,7 +1068,10 @@ class MediaServeHandler(BaseHTTPRequestHandler):
         page = f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>MediaServe</title>
 <link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png">
 <link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png">
@@ -1295,7 +1301,12 @@ syncT();
             except OSError:
                 self._send_bytes(404, "text/plain; charset=utf-8", b"Not found\n", head_only=head_only)
                 return
-            thumb_path, retryable = rt.caches.thumbs.get_or_build(target, st_f)
+            try:
+                req_w = int(qs.get("w", ["0"])[0])
+            except ValueError:
+                req_w = 0
+            thumb_dim = 640 if req_w > 320 else None
+            thumb_path, retryable = rt.caches.thumbs.get_or_build(target, st_f, max_dim=thumb_dim)
             if thumb_path is None:
                 if retryable:
                     self._send_bytes(503, "text/plain; charset=utf-8", b"Thumbnail busy\n", head_only=head_only)
@@ -1416,7 +1427,16 @@ syncT();
     def _handle_search(self, rt: RootRuntime, qs: dict[str, list[str]], head_only: bool) -> None:
         rel_dir = qs.get("dir", ["/"])[0]
         q_raw = (qs.get("q", [""])[0] or "").strip().lower()
-        terms = [t for t in q_raw.split() if t]
+        hidden_only = qs.get("hidden_only", [""])[0] == "1"
+        exclude_hidden = False
+        terms = []
+        for tok in q_raw.split():
+            if tok == "is:hidden":
+                hidden_only = True
+            elif tok in ("-is:hidden", "is:visible"):
+                exclude_hidden = True
+            elif tok:
+                terms.append(tok)
         type_param = (qs.get("type", ["all"])[0] or "all").strip().lower()
         type_tokens = {t.strip() for t in type_param.split(",") if t.strip()}
         all_types = (not type_tokens) or ("all" in type_tokens)
@@ -1430,6 +1450,9 @@ syncT();
             self._send_json(404, {"error": "Folder not found"}, head_only=head_only)
             return
         unlocked = self._is_hidden_unlocked(rt)
+        if hidden_only and not unlocked:
+            self._send_json(200, {"dir": rel_dir, "results": [], "truncated": False}, head_only=head_only)
+            return
         hidden_paths = rt.config.hidden_paths
         hide_empty_dirs = self.server.config.hide_empty_media_dirs
         root_real = os.path.realpath(str(rt.mount.mount_point))
@@ -1484,6 +1507,10 @@ syncT();
                 rel_from_root_clean = os.path.relpath(str(full), root_real).replace(os.sep, "/")
                 item_hidden = is_path_hidden(rel_from_root_clean, hidden_paths) if hidden_paths else False
                 if item_hidden and not unlocked:
+                    continue
+                if hidden_only and not item_hidden:
+                    continue
+                if exclude_hidden and item_hidden:
                     continue
                 rel_from_base = os.path.relpath(str(full), str(base_dir)).replace(os.sep, "/")
                 if terms:
@@ -1759,13 +1786,22 @@ syncT();
             if can_admin
             else ""
         )
+        hidden_only_btn_html = (
+            '<button id="hidden-only-btn" class="btn" type="button" aria-pressed="false" '
+            'title="Show only hidden items (or type is:hidden)">🙈 Hidden</button>'
+            if unlocked
+            else ""
+        )
         title_path = f"{rt.config.label}/{decoded_rel}" if decoded_rel else rt.config.label
         ls_prefix = f"ms.{rt.config.slug}."
 
         page = f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{html.escape(title_path)}</title>
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png">
@@ -1777,8 +1813,12 @@ syncT();
 *{{box-sizing:border-box}}
 html,body{{overflow-x:clip;max-width:100%}}
 body{{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}}
-main{{max-width:68rem;margin:0 auto;padding:1.25rem 1.25rem 3rem}}
-header{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.75rem;border-bottom:2px solid var(--line);padding-bottom:.75rem;margin-bottom:.75rem}}
+main{{max-width:68rem;margin:0 auto;padding:.75rem 1.25rem 3rem;transition:max-width .18s ease}}
+main.grid-wide{{max-width:min(96vw,112rem)}}
+.top-chrome{{position:sticky;top:0;z-index:50;background:var(--paper);padding:.5rem 0 .45rem;margin:-.5rem 0 .5rem;transition:transform .22s ease,box-shadow .22s ease}}
+.top-chrome.stuck{{box-shadow:0 4px 14px rgba(0,0,0,.09)}}
+.top-chrome.nav-hidden{{transform:translateY(calc(-100% - 4px));pointer-events:none}}
+header{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.6rem;border-bottom:2px solid var(--line);padding-bottom:.6rem;margin-bottom:.55rem}}
 .crumbs{{font-size:1.05rem;font-weight:600;word-break:break-word}}
 .crumbs a{{color:var(--ink);text-decoration:none}}
 .crumbs a:hover{{color:var(--accent);text-decoration:underline}}
@@ -1789,9 +1829,18 @@ input[type="search"]{{font:inherit;color:var(--ink);background:var(--field);bord
 .btn:hover{{border-color:var(--accent);color:var(--accent)}}
 .btn[aria-pressed="true"]{{background:var(--accent);border-color:var(--accent);color:#fff}}
 .btn.danger{{color:var(--accent)}}
-.subbar{{display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;margin-bottom:.75rem}}
+.subbar{{display:flex;justify-content:space-between;align-items:center;gap:.65rem;flex-wrap:wrap;margin-bottom:0}}
+.subbar-left{{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}}
+.thumb-ctrl{{display:inline-flex;align-items:center;gap:.35rem;background:var(--field);border:1px solid var(--border);border-radius:4px;padding:.18rem .45rem;font-size:.82rem;color:var(--muted)}}
+.thumb-ctrl[hidden]{{display:none}}
+.thumb-ctrl button{{border:0;background:transparent;color:var(--ink);font:inherit;font-size:.95rem;line-height:1;padding:.15rem .35rem;border-radius:3px;cursor:pointer}}
+.thumb-ctrl button:hover:not(:disabled){{background:var(--hover);color:var(--accent)}}
+.thumb-ctrl button:disabled{{opacity:.35;cursor:default}}
+.thumb-ctrl input[type="range"]{{width:6.5rem;accent-color:var(--accent);cursor:pointer;margin:0}}
+.thumb-ctrl .thumb-sz-val{{font-variant-numeric:tabular-nums;min-width:2.8rem;text-align:right;font-size:.78rem}}
+@media(pointer:coarse){{.thumb-ctrl button{{min-width:2rem;min-height:2rem}}.thumb-ctrl input[type="range"]{{width:7.5rem;height:1.8rem}}}}
 .meta{{font-size:.84rem;color:var(--muted);display:flex;gap:.65rem;align-items:center;flex-wrap:wrap}}
-table{{width:100%;border-collapse:collapse;background:var(--field);border:1px solid var(--line);border-radius:6px;overflow:hidden}}
+table{{--list-thumb:48px;width:100%;border-collapse:collapse;background:var(--field);border:1px solid var(--line);border-radius:6px;overflow:hidden}}
 th,td{{padding:.42rem .75rem;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}}
 th{{font-size:.8rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--paper)}}
 th button{{background:none;border:0;color:inherit;font:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer;padding:0}}
@@ -1804,8 +1853,8 @@ button.fold-btn{{background:none;border:0;color:var(--muted);cursor:pointer;font
 button.fold-btn:hover{{color:var(--accent)}}
 td.name a{{color:var(--ink);text-decoration:none}}
 td.name a:hover{{color:var(--accent);text-decoration:underline}}
-.ico{{flex:none;width:2.5rem;text-align:center;font-size:1.25rem}}
-.thumb-box{{flex:none;position:relative;width:2.5rem;height:2.5rem;border-radius:4px;background:var(--paper);border:1px solid var(--line);overflow:hidden;display:grid;place-items:center;font-size:1.15rem}}
+.ico{{flex:none;width:var(--list-thumb,48px);text-align:center;font-size:clamp(1.15rem,calc(var(--list-thumb,48px) * 0.45),3rem)}}
+.thumb-box{{flex:none;position:relative;width:var(--list-thumb,48px);height:var(--list-thumb,48px);border-radius:5px;background:var(--paper);border:1px solid var(--line);overflow:hidden;display:grid;place-items:center;font-size:clamp(1.1rem,calc(var(--list-thumb,48px) * 0.42),2.8rem)}}
 .thumb-box.loading,.cthumb.loading{{background:linear-gradient(110deg,var(--paper) 30%,var(--hover) 50%,var(--paper) 70%);background-size:200% 100%;animation:shimmer 1.3s ease-in-out infinite}}
 @keyframes shimmer{{0%{{background-position:200% 0}}100%{{background-position:-200% 0}}}}
 .thumb-box img,.cthumb img{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .2s ease}}
@@ -1836,48 +1885,59 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .vtoggle button{{border:0;background:transparent;color:var(--muted);font:inherit;font-size:.82rem;padding:.3rem .58rem;cursor:pointer}}
 .vtoggle button + button{{border-left:1px solid var(--border)}}
 .vtoggle button[aria-pressed="true"]{{background:var(--hover);color:var(--accent);font-weight:600}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr));gap:.85rem}}
+.grid{{--thumb-min:170px;--thumb-gap:.85rem;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb-min),100%),1fr));gap:var(--thumb-gap)}}
 .grid[hidden],table[hidden]{{display:none}}
-.card{{display:flex;flex-direction:column;gap:.35rem;text-decoration:none;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:6px;padding:.45rem;overflow:hidden;content-visibility:auto;contain-intrinsic-size:auto 10.5rem}}
+.card{{display:flex;flex-direction:column;gap:.4rem;text-decoration:none;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:6px;padding:.45rem;overflow:hidden;content-visibility:auto;contain-intrinsic-size:auto calc(var(--thumb-min) * 0.75 + 2.8rem)}}
 .card:hover{{border-color:var(--accent)}}
-.cthumb{{position:relative;height:7.5rem;border-radius:4px;overflow:hidden;background:var(--paper);display:grid;place-items:center;font-size:2.2rem}}
-.cthumb.is-icon{{font-size:2.4rem}}
-.ctitle{{font-size:.84rem;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}}
+.cthumb{{position:relative;width:100%;aspect-ratio:4/3;border-radius:4px;overflow:hidden;background:var(--paper);display:grid;place-items:center;font-size:clamp(1.6rem,calc(var(--thumb-min) * 0.22),4.5rem)}}
+.cthumb.is-icon{{font-size:clamp(1.8rem,calc(var(--thumb-min) * 0.24),4.8rem)}}
+.ctitle{{font-size:clamp(.78rem,calc(.72rem + var(--thumb-min) * 0.012),1rem);line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}}
 .sentinel{{display:flex;justify-content:center;padding:1rem 0}}
 .sentinel[hidden]{{display:none}}
 #unmount-status{{font-size:.86rem;color:var(--muted)}}
-.lb{{position:fixed;inset:0;z-index:200;background:#0d0c0be8;color:#f5efe6;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none}}
+.lb{{position:fixed;inset:0;z-index:200;height:100vh;height:100dvh;background:#0d0c0be8;color:#f5efe6;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;transition:background .22s ease}}
+.lb.chrome-hidden,.lb.slideshow-active{{background:#000}}
 .lb[hidden]{{display:none}}
-.lb-bar{{position:absolute;top:0;left:0;right:0;z-index:3;display:flex;justify-content:space-between;align-items:center;gap:.75rem;padding:.65rem 1rem;background:#161412e6;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-bottom:1px solid #ffffff1a;font-size:.9rem;transition:opacity .22s ease,transform .22s ease}}
-.lb.chrome-hidden .lb-bar{{opacity:0;transform:translateY(-100%);pointer-events:none}}
+.lb-bar{{position:absolute;bottom:0;left:0;right:0;z-index:3;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.55rem .75rem;padding:.65rem max(1rem,env(safe-area-inset-right)) max(.65rem,env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));background:#161412e6;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-top:1px solid #ffffff1a;font-size:.9rem;transition:opacity .22s ease,transform .22s ease}}
+.lb.chrome-hidden .lb-bar{{opacity:0;transform:translateY(100%);pointer-events:none}}
 .lb.chrome-hidden .lb-nav{{opacity:0;pointer-events:none}}
-.lb-title{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;user-select:text;-webkit-user-select:text;cursor:text}}
+.lb-title{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:8rem;flex:1;user-select:text;-webkit-user-select:text;cursor:text}}
 .lb-count{{color:#b8afa3;font-variant-numeric:tabular-nums;white-space:nowrap}}
-.lb-acts{{display:flex;align-items:center;gap:.45rem}}
-.lb-acts a,.lb-acts button{{color:#f5efe6;background:#ffffff14;border:1px solid #ffffff2a;border-radius:4px;padding:.28rem .6rem;font:inherit;font-size:.84rem;text-decoration:none;cursor:pointer}}
-.lb-acts a:hover,.lb-acts button:hover{{background:#ffffff26;border-color:#fff}}
+.lb-acts{{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}}
+.lb-acts a,.lb-acts button,.lb-acts select{{color:#f5efe6;background:#ffffff14;border:1px solid #ffffff2a;border-radius:4px;padding:.28rem .6rem;font:inherit;font-size:.84rem;text-decoration:none;cursor:pointer}}
+.lb-acts select{{padding:.28rem .42rem;background-color:#262320}}
+.lb-acts a:hover,.lb-acts button:hover,.lb-acts select:hover{{background:#ffffff26;border-color:#fff}}
 .lb-acts button[aria-pressed="true"]{{background:var(--accent);border-color:var(--accent);color:#fff}}
-.lb-stage{{flex:1;min-height:0;width:100%;height:100%;position:relative;display:grid;place-items:center;overflow:hidden;touch-action:pan-y;cursor:grab}}
+.lb-slide-grp{{display:inline-flex;align-items:stretch}}
+.lb-slide-grp[hidden]{{display:none}}
+.lb-slide-grp #lb-slide{{border-top-right-radius:0;border-bottom-right-radius:0}}
+.lb-slide-grp #lb-slide-sec{{border-top-left-radius:0;border-bottom-left-radius:0;border-left:0}}
+@media(pointer:coarse){{.lb-acts a,.lb-acts button,.lb-acts select{{min-height:2.35rem;padding:.38rem .72rem;font-size:.9rem}}.lb-acts select{{padding:.38rem .52rem}}}}
+.lb-stage{{flex:1;min-height:0;width:100%;height:100%;position:relative;display:grid;place-items:center;overflow:hidden;touch-action:none;cursor:grab}}
 .lb-stage.dragging{{cursor:grabbing}}
-.lb-stage.zoomed{{cursor:grab;display:block}}
-.lb-stage img{{max-width:calc(100vw - 5.5rem);max-height:calc(100vh - 5rem);object-fit:contain;border-radius:3px;pointer-events:none;transition:transform .16s ease-out}}
-.lb-stage.zoomed img{{position:absolute;top:50%;left:50%;max-width:none;max-height:none;object-fit:contain;transform:translate(-50%,-50%)}}
-.lb-stage.dragging img{{transition:none}}
-.lb-stage video{{max-width:calc(100vw - 5.5rem);max-height:calc(100vh - 5rem);width:auto;height:auto;background:#000;border-radius:4px}}
-.lb-stage.video-fill video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;border-radius:0}}
-.lb-stage img[hidden],.lb-stage video[hidden],.lb-msg[hidden]{{display:none}}
+.lb-track{{position:absolute;inset:0;display:flex;width:300%;height:100%;transform:translate3d(-33.333333%,0,0);will-change:transform}}
+.lb-track.anim{{transition:transform .34s cubic-bezier(.22,.85,.32,1)}}
+.lb-track[hidden]{{display:none}}
+.lb-slide-slot{{position:relative;flex:0 0 33.333333%;width:33.333333%;height:100%;min-width:0;min-height:0;overflow:hidden}}
+.lb-slide-slot img{{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;user-select:none;-webkit-user-select:none;transform-origin:center center;will-change:transform}}
+.lb-slide-slot img.anim{{transition:transform .2s cubic-bezier(.22,.85,.32,1)}}
+.lb-slide-slot img[hidden]{{display:none}}
+.lb-stage video{{max-width:100%;max-height:100%;width:auto;height:auto;background:#000;border-radius:4px;touch-action:auto;z-index:1}}
+.lb-stage.video-fill video{{width:100%;height:100%;object-fit:contain;border-radius:0}}
+.lb-stage video[hidden],.lb-msg[hidden]{{display:none}}
 .lb-msg{{color:#d2c8bc;font-size:.95rem;text-align:center;padding:1rem}}
-.lb-toast{{position:absolute;bottom:1.5rem;left:50%;transform:translateX(-50%);z-index:4;background:#161412dd;color:#f5efe6;border:1px solid #ffffff2a;border-radius:999px;padding:.32rem .85rem;font-size:.86rem;pointer-events:none;opacity:0;transition:opacity .18s ease}}
+.lb-toast{{position:absolute;top:max(1.25rem,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:4;background:#161412dd;color:#f5efe6;border:1px solid #ffffff2a;border-radius:999px;padding:.32rem .85rem;font-size:.86rem;pointer-events:none;opacity:0;transition:opacity .18s ease}}
 .lb-toast.show{{opacity:1}}
 .lb-nav{{position:absolute;top:50%;transform:translateY(-50%);width:2.75rem;height:3.75rem;border-radius:6px;border:1px solid #ffffff26;background:#161412aa;color:#fff;font-size:1.8rem;line-height:1;display:grid;place-items:center;cursor:pointer;z-index:2;transition:opacity .22s ease,background .15s ease}}
 .lb-nav:hover{{background:#161412ee;border-color:#fff}}
 .lb-nav:disabled{{opacity:.25;cursor:default}}
 .lb-prev{{left:.65rem}}
 .lb-next{{right:.65rem}}
-@media(max-width:640px){{main{{padding:.85rem .7rem 2.5rem}}th.mtime,td.mtime,th.size,td.size{{display:none}}th,td{{padding:.48rem .45rem}}.thumb-box{{width:4.25rem;height:4.25rem;border-radius:6px}}.ico{{width:4.25rem;font-size:1.8rem}}td.act,th.act{{width:3.8rem}}.grid{{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:.65rem}}.cthumb{{height:9rem}}.lb-stage img{{max-width:98vw}}.lb-nav{{width:2.4rem;height:3.2rem;font-size:1.6rem}}}}
+@media(max-width:640px){{main{{padding:.85rem .7rem 2.5rem}}th.mtime,td.mtime,th.size,td.size{{display:none}}th,td{{padding:.48rem .45rem}}td.act,th.act{{width:3.8rem}}.lb-nav{{width:2.4rem;height:3.2rem;font-size:1.6rem}}}}
 </style>
 <script>(function(){{try{{var t=localStorage.getItem('ms.theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
 <main>
+<div id="top-chrome" class="top-chrome">
 <header>
 <nav class="crumbs" aria-label="Breadcrumb">{" <span class='sep'>/</span> ".join(crumbs)}</nav>
 <div class="controls">
@@ -1895,13 +1955,23 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 </div>
 </header>
 <div class="subbar">
+<div class="subbar-left">
 <div class="vtoggle" id="type-pills" role="group" aria-label="File type filter">
 <button type="button" data-type="all" aria-pressed="true">All</button>
 <button type="button" data-type="images" aria-pressed="false">Images</button>
 <button type="button" data-type="videos" aria-pressed="false">Videos</button>
 <button type="button" data-type="folders" aria-pressed="false">Folders</button>
 </div>
+{hidden_only_btn_html}
+<div id="thumb-ctrl" class="thumb-ctrl" role="group" aria-label="Thumbnail size">
+<button id="thumb-dec" type="button" title="Smaller thumbnails" aria-label="Smaller thumbnails">−</button>
+<input id="thumb-range" type="range" min="110" max="420" step="10" value="170" aria-label="Thumbnail size">
+<button id="thumb-inc" type="button" title="Larger thumbnails" aria-label="Larger thumbnails">+</button>
+<span id="thumb-val" class="thumb-sz-val">170px</span>
+</div>
+</div>
 <div class="meta"><span id="summary">Loading…</span> <output id="unmount-status" role="status" aria-live="polite"></output></div>
+</div>
 </div>
 <table id="list-view">
 <thead><tr>
@@ -1933,9 +2003,25 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 <span id="lb-count" class="lb-count"></span>
 <div class="lb-acts">
 <button id="lb-zout" type="button" title="Zoom out (-)">−</button>
-<button id="lb-zoom" type="button" aria-pressed="false" title="Toggle zoom to fill (F, Z, or double-click)">🔍 Fill</button>
+<button id="lb-zoom" type="button" aria-pressed="false" title="Toggle 2× zoom (Z)">🔍 100%</button>
 <button id="lb-zin" type="button" title="Zoom in (+)">+</button>
+<span id="lb-slide-grp" class="lb-slide-grp">
 <button id="lb-slide" type="button" aria-pressed="false" title="Toggle slideshow (Space)">▶ Slide</button>
+<select id="lb-slide-sec" aria-label="Slideshow interval" title="Slideshow interval (↑ faster / ↓ slower)">
+<option value="1">1s</option>
+<option value="1.5">1.5s</option>
+<option value="2">2s</option>
+<option value="3">3s</option>
+<option value="4" selected>4s</option>
+<option value="6">6s</option>
+<option value="8">8s</option>
+<option value="12">12s</option>
+<option value="20">20s</option>
+<option value="30">30s</option>
+</select>
+</span>
+<button id="lb-fs" type="button" aria-pressed="false" title="Fullscreen (F)">⛶</button>
+<button id="lb-share" type="button" title="Share MediaServe link">⤴ Share</button>
 <a id="lb-raw" target="_blank" rel="noopener">↗ Raw</a>
 <a id="lb-dl">⬇ Download</a>
 <button id="lb-close" type="button" aria-label="Close">✕</button>
@@ -1943,7 +2029,11 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 </div>
 <div id="lb-stage" class="lb-stage">
 <button id="lb-prev" class="lb-nav lb-prev" type="button" aria-label="Previous">‹</button>
-<img id="lb-img" alt="" hidden>
+<div id="lb-track" class="lb-track" hidden>
+<div class="lb-slide-slot"><img id="lb-img-prev" alt="" decoding="async" hidden></div>
+<div class="lb-slide-slot"><img id="lb-img-cur" alt="" decoding="async" hidden></div>
+<div class="lb-slide-slot"><img id="lb-img-next" alt="" decoding="async" hidden></div>
+</div>
 <video id="lb-vid" controls playsinline hidden></video>
 <p id="lb-msg" class="lb-msg" hidden></p>
 <div id="lb-toast" class="lb-toast" role="status" aria-live="polite"></div>
@@ -1963,22 +2053,39 @@ const HAS_PASSCODE = {json.dumps(has_passcode)};
 const UNLOCKED = {json.dumps(unlocked)};
 const BATCH = 80;
 
+const mainEl = document.querySelector('main');
+const topChrome = document.getElementById('top-chrome');
 const filter = document.getElementById('filter');
 const recBtn = document.getElementById('rec-btn');
 const listEl = document.getElementById('list-view');
 const rowsBody = document.getElementById('rows');
 const gridEl = document.getElementById('grid-view');
+const thumbCtrl = document.getElementById('thumb-ctrl');
+const thumbDec = document.getElementById('thumb-dec');
+const thumbRange = document.getElementById('thumb-range');
+const thumbInc = document.getElementById('thumb-inc');
+const thumbVal = document.getElementById('thumb-val');
 const summaryEl = document.getElementById('summary');
 const sentinel = document.getElementById('sentinel');
 const loadMoreBtn = document.getElementById('load-more');
 const vList = document.getElementById('v-list');
 const vGrid = document.getElementById('v-grid');
+const hiddenOnlyBtn = document.getElementById('hidden-only-btn');
 const typeButtons = [...document.querySelectorAll('#type-pills button[data-type]')];
 const sortButtons = [...document.querySelectorAll('th button[data-sort]')];
 
 const TYPE_KEYS = ['images', 'videos', 'folders'];
+const THUMB_MIN_PX = 110;
+const THUMB_MAX_PX = 420;
+const THUMB_HIRES_PX = 200;
+const LIST_THUMB_MIN_PX = 40;
+const LIST_THUMB_MAX_PX = 240;
+const LIST_THUMB_HIRES_PX = 140;
 let recursive = false;
+let hiddenOnly = false;
 let viewMode = 'list';
+let thumbSize = 170;
+let listThumbSize = window.matchMedia('(max-width:640px)').matches ? 70 : 50;
 let allTypes = true;
 let selectedTypes = new Set();
 let sortBy = {json.dumps(sort_by)};
@@ -1994,6 +2101,15 @@ let filterTimer = null;
 try {{
   if (localStorage.getItem(LS_PREFIX + 'view') === 'grid') viewMode = 'grid';
   if (localStorage.getItem(LS_PREFIX + 'recursive') === '1') recursive = true;
+  if (UNLOCKED && localStorage.getItem(LS_PREFIX + 'hiddenOnly') === '1') hiddenOnly = true;
+  const savedThumb = Number(localStorage.getItem(LS_PREFIX + 'thumbSize'));
+  if (Number.isFinite(savedThumb) && savedThumb >= THUMB_MIN_PX && savedThumb <= THUMB_MAX_PX) {{
+    thumbSize = Math.round(savedThumb / 10) * 10;
+  }}
+  const savedListThumb = Number(localStorage.getItem(LS_PREFIX + 'listThumbSize'));
+  if (Number.isFinite(savedListThumb) && savedListThumb >= LIST_THUMB_MIN_PX && savedListThumb <= LIST_THUMB_MAX_PX) {{
+    listThumbSize = Math.round(savedListThumb / 10) * 10;
+  }}
   const savedTypes = localStorage.getItem(LS_PREFIX + 'types');
   if (savedTypes && savedTypes !== 'all') {{
     const parts = savedTypes.split(',').filter((t) => TYPE_KEYS.includes(t));
@@ -2025,24 +2141,83 @@ function itemRawHref(it) {{
 function itemHref(it) {{
   return it.kind === 'legacy-video' ? (PREFIX + '_play?p=' + encodeURIComponent(it.path)) : itemRawHref(it);
 }}
-function itemThumbUrl(it) {{
-  return it.has_thumb ? (PREFIX + '_thumb?p=' + encodeURIComponent(it.path) + '&v=' + it.mtime_ns + '_' + it.size) : '';
+function itemThumbUrl(it, hiRes = false) {{
+  if (!it.has_thumb) return '';
+  return PREFIX + '_thumb?p=' + encodeURIComponent(it.path) + '&v=' + it.mtime_ns + '_' + it.size + (hiRes ? '&w=640' : '');
+}}
+
+function upgradeThumbsIn(container) {{
+  for (const img of container.querySelectorAll('img.lazy-thumb')) {{
+    const cur = img.getAttribute('src') || '';
+    if (cur && !cur.includes('&w=640')) {{
+      const nextSrc = cur + '&w=640';
+      img.dataset.baseSrc = nextSrc;
+      img.src = nextSrc;
+    }}
+  }}
+}}
+
+function syncThumbCtrl() {{
+  const isGrid = viewMode === 'grid';
+  const minPx = isGrid ? THUMB_MIN_PX : LIST_THUMB_MIN_PX;
+  const maxPx = isGrid ? THUMB_MAX_PX : LIST_THUMB_MAX_PX;
+  const valPx = isGrid ? thumbSize : listThumbSize;
+  if (thumbRange) {{
+    thumbRange.min = String(minPx);
+    thumbRange.max = String(maxPx);
+    thumbRange.step = '10';
+    thumbRange.value = String(valPx);
+  }}
+  if (thumbVal) thumbVal.textContent = valPx + 'px';
+  if (thumbDec) thumbDec.disabled = valPx <= minPx;
+  if (thumbInc) thumbInc.disabled = valPx >= maxPx;
+}}
+
+function applyThumbSize(nextSize, persist = true) {{
+  const prevHiRes = thumbSize >= THUMB_HIRES_PX;
+  thumbSize = Math.max(THUMB_MIN_PX, Math.min(THUMB_MAX_PX, Math.round(nextSize / 10) * 10));
+  gridEl.style.setProperty('--thumb-min', thumbSize + 'px');
+  gridEl.style.setProperty('--thumb-gap', thumbSize <= 140 ? '.55rem' : (thumbSize >= 280 ? '1rem' : '.8rem'));
+  if (persist) {{
+    try {{ localStorage.setItem(LS_PREFIX + 'thumbSize', String(thumbSize)); }} catch {{}}
+  }}
+  if (!prevHiRes && thumbSize >= THUMB_HIRES_PX) upgradeThumbsIn(gridEl);
+  syncThumbCtrl();
+}}
+
+function applyListThumbSize(nextSize, persist = true) {{
+  const prevHiRes = listThumbSize >= LIST_THUMB_HIRES_PX;
+  listThumbSize = Math.max(LIST_THUMB_MIN_PX, Math.min(LIST_THUMB_MAX_PX, Math.round(nextSize / 10) * 10));
+  listEl.style.setProperty('--list-thumb', listThumbSize + 'px');
+  if (persist) {{
+    try {{ localStorage.setItem(LS_PREFIX + 'listThumbSize', String(listThumbSize)); }} catch {{}}
+  }}
+  if (!prevHiRes && listThumbSize >= LIST_THUMB_HIRES_PX) upgradeThumbsIn(rowsBody);
+  syncThumbCtrl();
 }}
 
 function syncToolbar() {{
   const isGrid = viewMode === 'grid';
   listEl.hidden = isGrid;
   gridEl.hidden = !isGrid;
+  if (mainEl) mainEl.classList.toggle('grid-wide', isGrid);
+  syncThumbCtrl();
   vList.setAttribute('aria-pressed', String(!isGrid));
   vGrid.setAttribute('aria-pressed', String(isGrid));
   recBtn.setAttribute('aria-pressed', String(recursive));
   recBtn.textContent = recursive ? 'Recursive: On' : 'Recursive';
+  if (hiddenOnlyBtn) {{
+    const qHidden = parseFilterQuery(filter.value.trim()).hiddenOnly;
+    hiddenOnlyBtn.setAttribute('aria-pressed', String(hiddenOnly || qHidden));
+  }}
   for (const b of typeButtons) {{
     const t = b.dataset.type;
     const pressed = t === 'all' ? allTypes : (!allTypes && selectedTypes.has(t));
     b.setAttribute('aria-pressed', String(pressed));
   }}
 }}
+applyThumbSize(thumbSize, false);
+applyListThumbSize(listThumbSize, false);
 
 function matchesType(it) {{
   if (allTypes) return true;
@@ -2096,14 +2271,15 @@ function appendBatch() {{
     const mAttr = isMedia
       ? ' data-media="' + it.kind + '" data-raw="' + escHtml(rawHref) + '" data-relpath="' + escHtml(it.path) + '" data-title="' + escHtml(it.rel) + '"'
       : '';
-    const tUrl = itemThumbUrl(it);
+    const tUrl = itemThumbUrl(it, listThumbSize >= LIST_THUMB_HIRES_PX);
+    const gUrl = itemThumbUrl(it, thumbSize >= THUMB_HIRES_PX);
     const isVid = it.kind === 'video' || it.kind === 'legacy-video';
     const vBadge = isVid ? '<span class="vid-badge" aria-hidden="true">▶</span>' : '';
     const lead = tUrl
       ? '<span class="thumb-box loading"><span class="fallback-ico">' + it.icon + '</span><img class="lazy-thumb" src="' + escHtml(tUrl) + '" alt="" loading="lazy" decoding="async">' + vBadge + '</span>'
       : '<span class="ico">' + it.icon + '</span>';
-    const cardMedia = tUrl
-      ? '<div class="cthumb loading"><span class="fallback-ico">' + it.icon + '</span><img class="lazy-thumb" src="' + escHtml(tUrl) + '" alt="" loading="lazy" decoding="async">' + vBadge + '</div>'
+    const cardMedia = gUrl
+      ? '<div class="cthumb loading"><span class="fallback-ico">' + it.icon + '</span><img class="lazy-thumb" src="' + escHtml(gUrl) + '" alt="" loading="lazy" decoding="async">' + vBadge + '</div>'
       : '<div class="cthumb is-icon">' + it.icon + '</div>';
     const dl = it.is_dir ? '' : '<a class="dl" href="' + escHtml(rawHref) + '?download=1" title="Download">⬇</a>';
     const hideBtn = CAN_HIDE
@@ -2127,11 +2303,11 @@ function appendBatch() {{
       ? '<button type="button" class="fold-btn" data-fold="' + escHtml(it.rel) + '" aria-expanded="' + (collapsedDirs.has(it.rel) ? 'false' : 'true') + '" title="' + (collapsedDirs.has(it.rel) ? 'Expand folder' : 'Collapse folder') + '">' + (collapsedDirs.has(it.rel) ? '▸' : '▾') + '</button>'
       : '';
     rHtml.push(
-      '<tr' + trCls + ' data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + subSpan + '</div></div></td>' +
+      '<tr' + trCls + ' data-item-path="' + escHtml(it.path) + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + subSpan + '</div></div></td>' +
       '<td class="size">' + (it.is_dir ? '—' : fmtSize(it.size)) + '</td><td class="mtime">' + escHtml(it.mtime) + '</td><td class="act">' + hideBtn + dl + '</td></tr>'
     );
     cHtml.push(
-      '<a class="' + cardCls + '" data-name="' + escHtml(it.rel.toLowerCase()) + '" href="' + escHtml(href) + '"' + mAttr + ' title="' + escHtml(it.rel) + '">' +
+      '<a class="' + cardCls + '" data-item-path="' + escHtml(it.path) + '" data-name="' + escHtml(it.rel.toLowerCase()) + '" href="' + escHtml(href) + '"' + mAttr + ' title="' + escHtml(it.rel) + '">' +
       cardMedia + '<span class="ctitle">' + escHtml(recursive ? it.rel : it.name) + (it.is_dir ? '/' : '') + hidBadge + '</span></a>'
     );
   }}
@@ -2198,15 +2374,76 @@ function applyCollapseFilter() {{
   appendBatch();
 }}
 
-async function refreshList() {{
+function parseFilterQuery(raw) {{
+  const out = {{terms: [], hiddenOnly: false, excludeHidden: false}};
+  for (const tok of String(raw || '').toLowerCase().split(/\\s+/).filter(Boolean)) {{
+    if (tok === 'is:hidden') out.hiddenOnly = true;
+    else if (tok === '-is:hidden' || tok === 'is:visible') out.excludeHidden = true;
+    else out.terms.push(tok);
+  }}
+  return out;
+}}
+
+function captureVisibleAnchors(limit = 10) {{
+  const container = viewMode === 'grid' ? gridEl : rowsBody;
+  const sel = viewMode === 'grid' ? 'a.card[data-item-path]' : 'tr[data-item-path]';
+  const topEdge = (topChrome && !topChrome.classList.contains('nav-hidden'))
+    ? Math.max(8, topChrome.getBoundingClientRect().bottom)
+    : 8;
+  const anchors = [];
+  for (const el of container.querySelectorAll(sel)) {{
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    if (r.bottom > topEdge + 4) {{
+      if (el.dataset.itemPath) anchors.push(el.dataset.itemPath);
+      if (anchors.length >= limit) break;
+    }}
+  }}
+  return anchors;
+}}
+
+function scrollToFirstMatchingAnchor(anchors) {{
+  if (!anchors || !anchors.length) return;
+  let matchIdx = -1;
+  let matchPath = '';
+  for (const p of anchors) {{
+    const idx = activeItems.findIndex((it) => it.path === p);
+    if (idx >= 0) {{ matchIdx = idx; matchPath = p; break; }}
+  }}
+  if (matchIdx < 0) {{
+    window.scrollTo({{top: 0, behavior: 'instant'}});
+    return;
+  }}
+  while (matchIdx >= rendered && rendered < activeItems.length) appendBatch();
+  const container = viewMode === 'grid' ? gridEl : rowsBody;
+  const sel = viewMode === 'grid' ? 'a.card[data-item-path]' : 'tr[data-item-path]';
+  for (const el of container.querySelectorAll(sel)) {{
+    if (el.dataset.itemPath === matchPath) {{
+      const chromeH = (topChrome && !topChrome.classList.contains('nav-hidden'))
+        ? topChrome.getBoundingClientRect().height
+        : 0;
+      const targetY = Math.max(0, window.scrollY + el.getBoundingClientRect().top - chromeH - 10);
+      window.scrollTo({{top: targetY, behavior: 'instant'}});
+      return;
+    }}
+  }}
+}}
+
+async function refreshList(preserveAnchor = false) {{
+  const anchors = preserveAnchor ? captureVisibleAnchors() : null;
   syncToolbar();
   const q = filter.value.trim();
-  const terms = q.toLowerCase().split(/\\s+/).filter(Boolean);
+  const parsed = parseFilterQuery(q);
+  const terms = parsed.terms;
+  const wantHiddenOnly = hiddenOnly || parsed.hiddenOnly;
+  const wantExcludeHidden = parsed.excludeHidden;
   if (!recursive) {{
     if (recAbort) recAbort.abort();
     isTruncated = false;
     const filtered = INITIAL_ITEMS.filter((it) => {{
       if (!matchesType(it)) return false;
+      if (wantHiddenOnly && (!UNLOCKED || !it.is_hidden)) return false;
+      if (wantExcludeHidden && it.is_hidden) return false;
       if (terms.length) {{
         const hay = it.rel.toLowerCase();
         if (!terms.every((t) => hay.includes(t))) return false;
@@ -2215,6 +2452,7 @@ async function refreshList() {{
     }});
     rawItems = sortList(filtered);
     applyCollapseFilter();
+    if (preserveAnchor && anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
     return;
   }}
 
@@ -2227,12 +2465,14 @@ async function refreshList() {{
       '&type=' + encodeURIComponent(typeQueryParam()) +
       '&sort=' + encodeURIComponent(sortBy) +
       '&order=' + encodeURIComponent(sortOrder) +
+      (wantHiddenOnly ? '&hidden_only=1' : '') +
       (SHOW_HIDDEN ? '&all=1' : '');
     const resp = await fetch(url, {{signal: recAbort.signal, cache: 'no-store'}});
     const data = await resp.json();
     isTruncated = Boolean(data.truncated);
     rawItems = data.results || [];
     applyCollapseFilter();
+    if (preserveAnchor && anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
   }} catch (err) {{
     if (err.name !== 'AbortError') summaryEl.textContent = 'Could not scan subfolders.';
   }}
@@ -2246,12 +2486,42 @@ if (typeof IntersectionObserver === 'function') {{
 }}
 loadMoreBtn.addEventListener('click', appendBatch);
 
-vList.addEventListener('click', () => {{ viewMode = 'list'; try {{ localStorage.setItem(LS_PREFIX + 'view', 'list'); }} catch {{}} syncToolbar(); }});
-vGrid.addEventListener('click', () => {{ viewMode = 'grid'; try {{ localStorage.setItem(LS_PREFIX + 'view', 'grid'); }} catch {{}} syncToolbar(); }});
+vList.addEventListener('click', () => {{
+  const anchors = captureVisibleAnchors();
+  viewMode = 'list';
+  try {{ localStorage.setItem(LS_PREFIX + 'view', 'list'); }} catch {{}}
+  syncToolbar();
+  scrollToFirstMatchingAnchor(anchors);
+}});
+vGrid.addEventListener('click', () => {{
+  const anchors = captureVisibleAnchors();
+  viewMode = 'grid';
+  try {{ localStorage.setItem(LS_PREFIX + 'view', 'grid'); }} catch {{}}
+  syncToolbar();
+  scrollToFirstMatchingAnchor(anchors);
+}});
+if (thumbRange) thumbRange.addEventListener('input', () => {{
+  const v = Number(thumbRange.value);
+  if (viewMode === 'grid') applyThumbSize(v, true);
+  else applyListThumbSize(v, true);
+}});
+if (thumbDec) thumbDec.addEventListener('click', () => {{
+  if (viewMode === 'grid') applyThumbSize(thumbSize - 30, true);
+  else applyListThumbSize(listThumbSize - 20, true);
+}});
+if (thumbInc) thumbInc.addEventListener('click', () => {{
+  if (viewMode === 'grid') applyThumbSize(thumbSize + 30, true);
+  else applyListThumbSize(listThumbSize + 20, true);
+}});
 recBtn.addEventListener('click', () => {{
   recursive = !recursive;
   try {{ localStorage.setItem(LS_PREFIX + 'recursive', recursive ? '1' : '0'); }} catch {{}}
-  refreshList();
+  refreshList(true);
+}});
+if (hiddenOnlyBtn) hiddenOnlyBtn.addEventListener('click', () => {{
+  hiddenOnly = !hiddenOnly;
+  try {{ localStorage.setItem(LS_PREFIX + 'hiddenOnly', hiddenOnly ? '1' : '0'); }} catch {{}}
+  refreshList(true);
 }});
 for (const b of typeButtons) {{
   b.addEventListener('click', () => {{
@@ -2268,7 +2538,7 @@ for (const b of typeButtons) {{
       if (selectedTypes.size === 0) allTypes = true;
     }}
     try {{ localStorage.setItem(LS_PREFIX + 'types', typeQueryParam()); }} catch {{}}
-    refreshList();
+    refreshList(true);
   }});
 }}
 for (const b of sortButtons) {{
@@ -2276,19 +2546,53 @@ for (const b of sortButtons) {{
     const col = b.dataset.sort;
     sortOrder = (sortBy === col && sortOrder === 'asc') ? 'desc' : 'asc';
     sortBy = col;
-    refreshList();
+    refreshList(true);
   }});
 }}
 filter.addEventListener('input', () => {{
   clearTimeout(filterTimer);
-  filterTimer = setTimeout(refreshList, recursive ? 240 : 60);
+  filterTimer = setTimeout(() => refreshList(true), recursive ? 240 : 60);
 }});
 
-refreshList();
+// Sticky auto-hiding gallery header (headroom pattern)
+let lastGalleryScrollY = window.scrollY;
+if (topChrome) {{
+  topChrome.addEventListener('focusin', () => topChrome.classList.remove('nav-hidden'));
+  window.addEventListener('pointermove', (e) => {{
+    if (e.pointerType === 'mouse' && lb.hidden && e.clientY <= 44) {{
+      topChrome.classList.remove('nav-hidden');
+    }}
+  }}, {{passive: true}});
+  window.addEventListener('scroll', () => {{
+    if (!lb.hidden) return;
+    const y = Math.max(0, window.scrollY);
+    topChrome.classList.toggle('stuck', y > 12);
+    const activeInside = document.activeElement && topChrome.contains(document.activeElement);
+    if (y < 80 || activeInside) {{
+      topChrome.classList.remove('nav-hidden');
+    }} else if (y > lastGalleryScrollY + 14) {{
+      topChrome.classList.add('nav-hidden');
+    }} else if (y < lastGalleryScrollY - 14) {{
+      topChrome.classList.remove('nav-hidden');
+    }}
+    lastGalleryScrollY = y;
+  }}, {{passive: true}});
+}}
+
+const INITIAL_URL_PARAMS = new URLSearchParams(location.search);
+const INITIAL_VIEW_PARAM = INITIAL_URL_PARAMS.get('view') || '';
+if (INITIAL_URL_PARAMS.get('rec') === '1' || INITIAL_VIEW_PARAM.includes('/')) {{
+  recursive = true;
+}}
+const SCROLL_STORAGE_KEY = LS_PREFIX + 'scroll:' + CUR_DIR;
+let initialRestoreDone = false;
 
 const lb = document.getElementById('lb');
 const lbStage = document.getElementById('lb-stage');
-const lbImg = document.getElementById('lb-img');
+const lbTrack = document.getElementById('lb-track');
+let lbImgPrev = document.getElementById('lb-img-prev');
+let lbImgCur = document.getElementById('lb-img-cur');
+let lbImgNext = document.getElementById('lb-img-next');
 const lbVid = document.getElementById('lb-vid');
 const lbMsg = document.getElementById('lb-msg');
 const lbTitle = document.getElementById('lb-title');
@@ -2296,29 +2600,43 @@ const lbCount = document.getElementById('lb-count');
 const lbZout = document.getElementById('lb-zout');
 const lbZoom = document.getElementById('lb-zoom');
 const lbZin = document.getElementById('lb-zin');
+const lbSlideGrp = document.getElementById('lb-slide-grp');
 const lbSlide = document.getElementById('lb-slide');
+const lbSlideSec = document.getElementById('lb-slide-sec');
+const lbFs = document.getElementById('lb-fs');
+const lbShare = document.getElementById('lb-share');
 const lbToast = document.getElementById('lb-toast');
 const lbRaw = document.getElementById('lb-raw');
 const lbDl = document.getElementById('lb-dl');
 const lbPrev = document.getElementById('lb-prev');
 const lbNext = document.getElementById('lb-next');
 const lbClose = document.getElementById('lb-close');
-const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4];
-const SLIDE_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12, 20];
+
+const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6];
+const SLIDE_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12, 20, 30];
+
+// Explicit 3-mode state machine: 'browse' | 'zoom' | 'slideshow'
+let lbMode = 'browse';
 let lbItems = [];
 let lbIdx = -1;
 let lbLoadSeq = 0;
-let zoomed = false;
-let fillAuto = false;
 let zoomScale = 1;
 let panX = 0, panY = 0;
+let vidFill = false;
 let slideTimer = null;
 let slideSec = 4;
 let toastTimer = null;
+let slideAnimTimer = null;
+let slideAnimFinish = null;
+
 try {{
   const savedSec = Number(localStorage.getItem('ms.slideSec'));
   if (SLIDE_STEPS.includes(savedSec)) slideSec = savedSec;
 }} catch {{}}
+
+function isImageActive() {{
+  return !lb.hidden && !lbTrack.hidden && !lbImgCur.hidden;
+}}
 
 function showLbToast(text) {{
   lbToast.textContent = text;
@@ -2327,13 +2645,34 @@ function showLbToast(text) {{
   toastTimer = setTimeout(() => lbToast.classList.remove('show'), 1400);
 }}
 
-function syncSlideLabel() {{
-  const playing = Boolean(slideTimer);
+function syncModeUi() {{
+  const playing = lbMode === 'slideshow';
+  const isZoom = lbMode === 'zoom';
+  lb.classList.toggle('slideshow-active', playing);
   lbSlide.setAttribute('aria-pressed', String(playing));
-  lbSlide.textContent = (playing ? '⏸ ' : '▶ Slide ') + slideSec + 's';
-  lbSlide.title = 'Slideshow ' + slideSec + 's (Space to toggle, ↑ faster / ↓ slower)';
+  lbSlide.textContent = playing ? '⏸ Pause' : '▶ Slide';
+  lbSlide.title = (playing ? 'Pause slideshow' : 'Start slideshow') + ' (' + slideSec + 's · Space or double-tap)';
+  if (lbSlideSec) lbSlideSec.value = String(slideSec);
+  if (!lbVid.hidden) {{
+    lbStage.classList.toggle('video-fill', vidFill);
+    lbZoom.setAttribute('aria-pressed', String(vidFill));
+    lbZoom.textContent = vidFill ? '🔍 Fill' : '🔍 Fit';
+  }} else {{
+    lbStage.classList.remove('video-fill');
+    lbZoom.setAttribute('aria-pressed', String(isZoom));
+    lbZoom.textContent = '🔍 ' + Math.round(zoomScale * 100) + '%';
+  }}
 }}
-syncSlideLabel();
+syncModeUi();
+
+function setSlideSec(sec, announce = true) {{
+  if (!SLIDE_STEPS.includes(sec)) return;
+  slideSec = sec;
+  try {{ localStorage.setItem('ms.slideSec', String(slideSec)); }} catch {{}}
+  if (lbMode === 'slideshow') startSlideTimer();
+  else syncModeUi();
+  if (announce) showLbToast('Slide speed: ' + slideSec + 's');
+}}
 
 function itemViewUrl(it) {{
   return it.needs_view ? (PREFIX + '_view?p=' + encodeURIComponent(it.path) + '&v=' + it.mtime_ns + '_' + it.size) : itemRawHref(it);
@@ -2342,131 +2681,318 @@ function itemViewUrl(it) {{
 function collectVisibleMedia() {{
   return activeItems
     .filter((it) => it.kind === 'image' || it.kind === 'video' || it.kind === 'legacy-video')
-    .map((it) => ({{kind: it.kind, raw: itemRawHref(it), view: itemViewUrl(it), relpath: it.path, title: recursive ? it.rel : it.name}}));
+    .map((it) => ({{kind: it.kind, raw: itemRawHref(it), view: itemViewUrl(it), rel: it.rel, relpath: it.path, title: recursive ? it.rel : it.name}}));
 }}
 
-function currentFitScale() {{
-  const dpr = window.devicePixelRatio || 1;
-  if (!lbImg.naturalWidth || !lbImg.clientWidth) return 1;
-  return lbImg.clientWidth / (lbImg.naturalWidth / dpr);
+let lbPushedHistory = false;
+let lbUrlTimer = null;
+function buildViewUrl(item) {{
+  const u = new URL(location.href);
+  u.searchParams.set('view', item.rel || item.relpath.replace(/^\\//, ''));
+  if (recursive || (item.rel && item.rel.includes('/'))) u.searchParams.set('rec', '1');
+  else u.searchParams.delete('rec');
+  return u.toString();
 }}
-
-function computeFillScale() {{
-  const dpr = window.devicePixelRatio || 1;
-  if (!lbImg.naturalWidth || !lbImg.naturalHeight) return 1;
-  if (lbStage.clientWidth < 50 || lbStage.clientHeight < 50) return null;
-  const stageW = lbStage.clientWidth - 16;
-  const stageH = lbStage.clientHeight - 16;
-  const baseW = lbImg.naturalWidth / dpr;
-  const baseH = lbImg.naturalHeight / dpr;
-  return Math.min(stageW / baseW, stageH / baseH);
+function buildCleanFolderUrl() {{
+  const u = new URL(location.href);
+  u.searchParams.delete('view');
+  if (!recursive) u.searchParams.delete('rec');
+  return u.toString();
 }}
-
-function applyZoomTransform() {{
-  if (zoomed && !lbImg.hidden) {{
-    const dpr = window.devicePixelRatio || 1;
-    if (lbImg.naturalWidth > 0 && lbImg.naturalHeight > 0) {{
-      if (fillAuto) {{
-        const fs = computeFillScale();
-        if (fs === null) {{
-          requestAnimationFrame(() => {{ if (zoomed && !lbImg.hidden) applyZoomUi(); }});
-          return;
-        }}
-        zoomScale = fs;
-      }}
-      lbImg.style.width = Math.round((lbImg.naturalWidth / dpr) * zoomScale) + 'px';
-      lbImg.style.height = Math.round((lbImg.naturalHeight / dpr) * zoomScale) + 'px';
-    }} else {{
-      lbImg.style.width = '';
-      lbImg.style.height = '';
-    }}
-    lbImg.style.transform = 'translate(calc(-50% + ' + panX + 'px), calc(-50% + ' + panY + 'px))';
-  }} else {{
-    lbImg.style.width = '';
-    lbImg.style.height = '';
-    lbImg.style.transform = '';
+function syncLbUrl(item, push = false) {{
+  if (!item) return;
+  clearTimeout(lbUrlTimer);
+  lbUrlTimer = null;
+  const targetUrl = buildViewUrl(item);
+  const state = {{msLb: true, view: item.rel || item.relpath}};
+  if (push) {{
+    try {{
+      history.pushState(state, '', targetUrl);
+      lbPushedHistory = true;
+    }} catch {{}}
+    return;
   }}
+  lbUrlTimer = setTimeout(() => {{
+    lbUrlTimer = null;
+    if (lb.hidden) return;
+    try {{ history.replaceState(state, '', targetUrl); }} catch {{}}
+  }}, 180);
 }}
 
-function applyZoomUi() {{
-  const imgActive = zoomed && !lbImg.hidden;
-  const vidActive = zoomed && !lbVid.hidden;
-  panX = 0; panY = 0;
-  lbStage.classList.toggle('zoomed', imgActive);
-  lbStage.classList.toggle('video-fill', vidActive);
-  lbZoom.setAttribute('aria-pressed', String(zoomed));
-  lbZoom.textContent = zoomed ? ((fillAuto || vidActive) ? '🔍 Fill' : ('🔍 ' + Math.round(zoomScale * 100) + '%')) : '🔍 Fill';
-  applyZoomTransform();
+function findMediaByViewParam(viewParam) {{
+  if (!viewParam) return null;
+  const clean = viewParam.replace(/^\\/+/, '');
+  return activeItems.find((it) =>
+    (it.kind === 'image' || it.kind === 'video' || it.kind === 'legacy-video') &&
+    (it.rel === clean || it.path.replace(/^\\/+/, '') === clean || it.name === clean)
+  ) || null;
 }}
 
-function setZoom(next, scale = null) {{
-  zoomed = Boolean(next);
-  if (!zoomed) {{
-    fillAuto = false;
-    zoomScale = 1;
-  }} else if (scale === null) {{
-    fillAuto = true;
-    zoomScale = computeFillScale();
-  }} else {{
-    fillAuto = false;
-    zoomScale = Math.max(0.2, Math.min(4, scale));
+let scrollSaveTimer = null;
+function saveGalleryScroll() {{
+  if (!lb.hidden) return;
+  const y = Math.round(window.scrollY);
+  let anchorPath = '';
+  const container = viewMode === 'grid' ? gridEl : rowsBody;
+  const sel = viewMode === 'grid' ? 'a.card[data-item-path]' : 'tr[data-item-path]';
+  for (const el of container.querySelectorAll(sel)) {{
+    const r = el.getBoundingClientRect();
+    if (r.bottom > 16) {{ anchorPath = el.dataset.itemPath || ''; break; }}
   }}
-  applyZoomUi();
+  try {{
+    localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify({{path: anchorPath, y}}));
+  }} catch {{}}
+}}
+window.addEventListener('scroll', () => {{
+  if (!lb.hidden) return;
+  clearTimeout(scrollSaveTimer);
+  scrollSaveTimer = setTimeout(saveGalleryScroll, 240);
+}}, {{passive: true}});
+window.addEventListener('pagehide', saveGalleryScroll);
+
+function clampPan() {{
+  if (zoomScale <= 1 || !isImageActive() || !lbImgCur.naturalWidth || !lbImgCur.naturalHeight) {{
+    panX = 0; panY = 0;
+    return;
+  }}
+  const stageW = lbStage.clientWidth || window.innerWidth;
+  const stageH = lbStage.clientHeight || window.innerHeight;
+  const natRatio = lbImgCur.naturalWidth / lbImgCur.naturalHeight;
+  const stageRatio = stageW / stageH;
+  const fitW = natRatio > stageRatio ? stageW : stageH * natRatio;
+  const fitH = natRatio > stageRatio ? stageW / natRatio : stageH;
+  const maxPanX = Math.max(0, (fitW * zoomScale - stageW) / 2);
+  const maxPanY = Math.max(0, (fitH * zoomScale - stageH) / 2);
+  panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
+  panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
+}}
+
+function applyCurTransform(animate = false) {{
+  lbImgCur.classList.toggle('anim', animate);
+  if (zoomScale <= 1 && panX === 0 && panY === 0) {{
+    lbImgCur.style.transform = '';
+  }} else {{
+    lbImgCur.style.transform = 'translate3d(' + panX.toFixed(1) + 'px,' + panY.toFixed(1) + 'px,0) scale(' + zoomScale.toFixed(4) + ')';
+  }}
+  syncModeUi();
+}}
+
+function resetZoomState(animate = false) {{
+  zoomScale = 1;
+  panX = 0;
+  panY = 0;
+  if (lbMode === 'zoom') lbMode = 'browse';
+  applyCurTransform(animate);
+}}
+
+function zoomTo(nextScale, focusClientX = null, focusClientY = null, animate = true) {{
+  if (!isImageActive()) return;
+  const target = Math.max(1, Math.min(6, nextScale));
+  if (target <= 1.02) {{
+    resetZoomState(animate);
+    return;
+  }}
+  if (lbMode === 'slideshow') stopSlideTimer();
+  const prevScale = zoomScale;
+  if (focusClientX !== null && focusClientY !== null) {{
+    const rect = lbStage.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const ux = (focusClientX - cx - panX) / prevScale;
+    const uy = (focusClientY - cy - panY) / prevScale;
+    zoomScale = target;
+    panX = (focusClientX - cx) - ux * target;
+    panY = (focusClientY - cy) - uy * target;
+  }} else {{
+    const ratio = target / prevScale;
+    zoomScale = target;
+    panX *= ratio;
+    panY *= ratio;
+  }}
+  lbMode = 'zoom';
+  clampPan();
+  applyCurTransform(animate);
+}}
+
+function stepZoom(dir) {{
+  if (!isImageActive()) return;
+  if (dir > 0) {{
+    const next = ZOOM_STEPS.find((s) => s > zoomScale + 0.05) || ZOOM_STEPS[ZOOM_STEPS.length - 1];
+    zoomTo(next, null, null, true);
+  }} else {{
+    const lower = ZOOM_STEPS.filter((s) => s < zoomScale - 0.05);
+    const next = lower.length ? lower[lower.length - 1] : 1;
+    zoomTo(next, null, null, true);
+  }}
 }}
 
 let chromeTimer = null;
 let overBar = false;
+let slideMenuOpen = false;
 const lbBar = document.querySelector('.lb-bar');
+function hideLbChrome() {{
+  clearTimeout(chromeTimer);
+  chromeTimer = null;
+  if (!lb.hidden) lb.classList.add('chrome-hidden');
+}}
 function showLbChrome(autoHide = true) {{
   lb.classList.remove('chrome-hidden');
   clearTimeout(chromeTimer);
-  if (autoHide && !lb.hidden && !overBar) {{
+  chromeTimer = null;
+  if (autoHide && !lb.hidden && !overBar && !slideMenuOpen) {{
     chromeTimer = setTimeout(() => {{
-      if (!lb.hidden && !overBar) lb.classList.add('chrome-hidden');
-    }}, 2200);
+      if (!lb.hidden && !overBar && !slideMenuOpen) lb.classList.add('chrome-hidden');
+    }}, lbMode === 'slideshow' ? 3500 : 4500);
   }}
 }}
-lbBar.addEventListener('pointerenter', () => {{ overBar = true; showLbChrome(false); }});
-lbBar.addEventListener('pointerleave', () => {{ overBar = false; showLbChrome(true); }});
-lb.addEventListener('pointermove', () => {{ if (!lb.hidden) showLbChrome(true); }});
-lb.addEventListener('pointerdown', () => {{ if (!lb.hidden) showLbChrome(true); }});
+lbBar.addEventListener('pointerenter', (e) => {{
+  if (e.pointerType !== 'mouse') return;
+  overBar = true;
+  showLbChrome(false);
+}});
+lbBar.addEventListener('pointerleave', (e) => {{
+  if (e.pointerType !== 'mouse') return;
+  overBar = false;
+  showLbChrome(true);
+}});
+let lastMouseMoveX = -1, lastMouseMoveY = -1;
+let ignoreMouseWakeUntil = 0;
+lb.addEventListener('pointermove', (e) => {{
+  if (e.pointerType !== 'mouse' || lb.hidden) return;
+  if (Date.now() < ignoreMouseWakeUntil) {{
+    lastMouseMoveX = e.clientX;
+    lastMouseMoveY = e.clientY;
+    return;
+  }}
+  if (lastMouseMoveX >= 0 && Math.hypot(e.clientX - lastMouseMoveX, e.clientY - lastMouseMoveY) < 6) return;
+  lastMouseMoveX = e.clientX;
+  lastMouseMoveY = e.clientY;
+  showLbChrome(true);
+}});
 
-function stepZoom(dir) {{
-  if (lbImg.hidden) return;
-  const cur = zoomed ? zoomScale : currentFitScale();
-  let target = cur;
-  if (dir > 0) {{
-    target = ZOOM_STEPS.find((s) => s > cur + 0.02) || ZOOM_STEPS[ZOOM_STEPS.length - 1];
+let slideEnteredFs = false;
+let lbReturnScrollY = null;
+let pendingScrollRestore = null;
+function getFsEl() {{
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}}
+function canFullscreen() {{
+  return Boolean(lb.requestFullscreen || lb.webkitRequestFullscreen);
+}}
+function syncLbViewport() {{
+  if (lb.hidden) return;
+  const vv = window.visualViewport;
+  if (vv && !getFsEl()) {{
+    lb.style.top = Math.round(vv.offsetTop) + 'px';
+    lb.style.left = Math.round(vv.offsetLeft) + 'px';
+    lb.style.width = Math.round(vv.width) + 'px';
+    lb.style.height = Math.round(vv.height) + 'px';
   }} else {{
-    const lower = ZOOM_STEPS.filter((s) => s < cur - 0.02);
-    target = lower.length ? lower[lower.length - 1] : ZOOM_STEPS[0];
+    lb.style.top = '';
+    lb.style.left = '';
+    lb.style.width = '';
+    lb.style.height = '';
   }}
-  setZoom(true, target);
 }}
-
-lbImg.addEventListener('load', () => {{
-  lbMsg.hidden = true;
-  if (zoomed && !lbImg.hidden) applyZoomUi();
-}});
-lbImg.addEventListener('error', () => {{
-  if (!lb.hidden && !lbImg.hidden && lbImg.getAttribute('src')) {{
-    lbMsg.textContent = 'Could not render image — try Raw or Download above.';
-    lbMsg.hidden = false;
+function restoreGalleryScroll(target) {{
+  if (!target) return;
+  const targetPath = target.path || '';
+  const fallbackY = target.y;
+  const apply = () => {{
+    if (targetPath) {{
+      const activeIdx = activeItems.findIndex((it) => it.path === targetPath);
+      while (activeIdx >= rendered && rendered < activeItems.length) appendBatch();
+      const container = viewMode === 'grid' ? gridEl : rowsBody;
+      const sel = viewMode === 'grid' ? 'a.card[data-item-path]' : 'tr[data-item-path]';
+      let match = null;
+      for (const el of container.querySelectorAll(sel)) {{
+        if (el.dataset.itemPath === targetPath) {{ match = el; break; }}
+      }}
+      if (match) {{
+        match.scrollIntoView({{block: 'center', behavior: 'instant'}});
+        return;
+      }}
+    }}
+    if (fallbackY !== null && fallbackY !== undefined) {{
+      window.scrollTo({{top: fallbackY, behavior: 'instant'}});
+    }}
+  }};
+  apply();
+  requestAnimationFrame(apply);
+  setTimeout(apply, 120);
+  setTimeout(apply, 350);
+}}
+function syncFsBtn() {{
+  if (lbFs) {{
+    lbFs.hidden = !canFullscreen();
+    const active = getFsEl() === lb;
+    lbFs.setAttribute('aria-pressed', String(active));
+    lbFs.title = active ? 'Exit fullscreen (F)' : 'Fullscreen (F · hide browser tabs & address bar)';
   }}
-}});
-window.addEventListener('resize', () => {{
-  if (!lb.hidden && zoomed && fillAuto && !lbImg.hidden) applyZoomUi();
-}});
+  if (!getFsEl()) {{
+    if (!lb.hidden && slideEnteredFs) {{
+      slideEnteredFs = false;
+      if (lbMode === 'slideshow') {{
+        stopSlideTimer();
+        lbMode = 'browse';
+        syncModeUi();
+      }}
+      showLbChrome(true);
+    }}
+    if (!lb.hidden) {{
+      syncLbViewport();
+      setTimeout(syncLbViewport, 100);
+      setTimeout(syncLbViewport, 350);
+    }} else if (pendingScrollRestore !== null) {{
+      const t = pendingScrollRestore;
+      pendingScrollRestore = null;
+      restoreGalleryScroll(t);
+    }}
+  }} else if (!lb.hidden) {{
+    syncLbViewport();
+  }}
+}}
+function enterLbFullscreen() {{
+  if (getFsEl() === lb) return false;
+  try {{
+    const fn = lb.requestFullscreen || lb.webkitRequestFullscreen;
+    if (!fn) return false;
+    const res = fn.call(lb, {{navigationUI: 'hide'}});
+    if (res && typeof res.catch === 'function') res.catch(() => {{}});
+    return true;
+  }} catch {{
+    return false;
+  }}
+}}
+function exitLbFullscreen() {{
+  slideEnteredFs = false;
+  if (!getFsEl()) return;
+  try {{
+    const fn = document.exitFullscreen || document.webkitExitFullscreen;
+    if (fn) {{
+      const res = fn.call(document);
+      if (res && typeof res.catch === 'function') res.catch(() => {{}});
+    }}
+  }} catch {{}}
+}}
+document.addEventListener('fullscreenchange', syncFsBtn);
+document.addEventListener('webkitfullscreenchange', syncFsBtn);
+if (window.visualViewport) {{
+  window.visualViewport.addEventListener('resize', syncLbViewport);
+  window.visualViewport.addEventListener('scroll', syncLbViewport);
+}}
+syncFsBtn();
 
-function stopSlide() {{
+function stopSlideTimer() {{
   if (slideTimer) {{ clearInterval(slideTimer); slideTimer = null; }}
-  syncSlideLabel();
 }}
-
 function startSlideTimer() {{
-  if (slideTimer) clearInterval(slideTimer);
+  stopSlideTimer();
   slideTimer = setInterval(() => {{
-    if (lb.hidden || !lbItems.length) {{ stopSlide(); return; }}
+    if (lb.hidden || !lbItems.length || lbMode !== 'slideshow') {{
+      stopSlideTimer();
+      return;
+    }}
     const n = lbItems.length;
     for (let step = 1; step <= n; step++) {{
       const cand = (lbIdx + step) % n;
@@ -2477,24 +3003,34 @@ function startSlideTimer() {{
     }}
     showLb((lbIdx + 1) % n, true);
   }}, slideSec * 1000);
-  syncSlideLabel();
+  syncModeUi();
 }}
-
 function stepSlideSpeed(faster) {{
   const curIdx = SLIDE_STEPS.indexOf(slideSec);
   const idx = curIdx >= 0 ? curIdx : SLIDE_STEPS.indexOf(4);
   const nextIdx = faster ? Math.max(0, idx - 1) : Math.min(SLIDE_STEPS.length - 1, idx + 1);
-  slideSec = SLIDE_STEPS[nextIdx];
-  try {{ localStorage.setItem('ms.slideSec', String(slideSec)); }} catch {{}}
-  if (slideTimer) startSlideTimer();
-  else syncSlideLabel();
-  showLbToast('Slide speed: ' + slideSec + 's');
+  setSlideSec(SLIDE_STEPS[nextIdx], true);
 }}
-
 function toggleSlide() {{
-  if (slideTimer) {{ stopSlide(); showLbChrome(true); return; }}
+  if (lbMode === 'slideshow') {{
+    stopSlideTimer();
+    lbMode = 'browse';
+    syncModeUi();
+    if (slideEnteredFs) exitLbFullscreen();
+    showLbChrome(true);
+    showLbToast('Slideshow paused');
+    return;
+  }}
+  if (!isImageActive()) return;
+  overBar = false;
+  slideMenuOpen = false;
+  resetZoomState(false);
+  lbMode = 'slideshow';
+  const isTouchPrimary = window.matchMedia('(pointer: coarse)').matches;
+  if (isTouchPrimary && enterLbFullscreen()) slideEnteredFs = true;
   startSlideTimer();
-  showLbChrome(true);
+  hideLbChrome();
+  showLbToast('Slideshow · ' + slideSec + 's');
 }}
 
 function resetVideo() {{
@@ -2504,42 +3040,176 @@ function resetVideo() {{
   lbVid.hidden = true;
 }}
 
-async function showLb(idx, fromSlide = false) {{
+const predecodedMap = new Map();
+function preloadImage(url) {{
+  if (!url) return Promise.resolve(null);
+  if (predecodedMap.has(url)) return predecodedMap.get(url);
+  const p = new Promise((resolve, reject) => {{
+    const img = new Image();
+    img.onload = () => {{
+      if (typeof img.decode === 'function') img.decode().catch(() => {{}}).then(() => resolve(img));
+      else resolve(img);
+    }};
+    img.onerror = reject;
+    img.src = url;
+  }});
+  predecodedMap.set(url, p);
+  if (predecodedMap.size > 12) {{
+    const firstKey = predecodedMap.keys().next().value;
+    predecodedMap.delete(firstKey);
+  }}
+  return p;
+}}
+
+function setTrackPosition(pct, dxPx = 0, animate = false) {{
+  lbTrack.classList.toggle('anim', animate);
+  lbTrack.style.transform = dxPx
+    ? 'translate3d(calc(' + pct + '% + ' + dxPx.toFixed(1) + 'px),0,0)'
+    : 'translate3d(' + pct + '%,0,0)';
+}}
+
+function finishPendingSlideAnim() {{
+  if (slideAnimTimer) {{ clearTimeout(slideAnimTimer); slideAnimTimer = null; }}
+  if (slideAnimFinish) {{
+    const fn = slideAnimFinish;
+    slideAnimFinish = null;
+    fn();
+  }}
+}}
+
+function syncNeighborSlots() {{
+  const setSlot = (imgEl, idx) => {{
+    const it = lbItems[idx];
+    if (it && it.kind === 'image') {{
+      const u = it.view || it.raw;
+      if (imgEl.getAttribute('src') !== u) imgEl.src = u;
+      imgEl.hidden = false;
+      preloadImage(u).catch(() => {{}});
+    }} else {{
+      imgEl.hidden = true;
+      imgEl.removeAttribute('src');
+    }}
+  }};
+  setSlot(lbImgPrev, lbIdx - 1);
+  setSlot(lbImgNext, lbIdx + 1);
+  for (const extra of [lbIdx - 2, lbIdx + 2]) {{
+    if (lbItems[extra] && lbItems[extra].kind === 'image') {{
+      preloadImage(lbItems[extra].view || lbItems[extra].raw).catch(() => {{}});
+    }}
+  }}
+}}
+
+function rotateTrackSlots(dir) {{
+  const slots = lbTrack.children;
+  if (slots.length !== 3) return;
+  if (dir > 0) lbTrack.appendChild(slots[0]);
+  else lbTrack.insertBefore(slots[2], slots[0]);
+  lbImgPrev = lbTrack.children[0].firstElementChild;
+  lbImgCur = lbTrack.children[1].firstElementChild;
+  lbImgNext = lbTrack.children[2].firstElementChild;
+}}
+
+function slideTrackTo(dir) {{
+  finishPendingSlideAnim();
+  const targetIdx = lbIdx + dir;
+  if (targetIdx < 0 || targetIdx >= lbItems.length) {{
+    setTrackPosition(-33.333333, 0, true);
+    return;
+  }}
+  const targetItem = lbItems[targetIdx];
+  if (targetItem.kind !== 'image') {{
+    setTrackPosition(-33.333333, 0, false);
+    showLb(targetIdx, false);
+    return;
+  }}
+  if (lbMode === 'slideshow') startSlideTimer();
+  const destPct = dir > 0 ? -66.666667 : 0;
+  setTrackPosition(destPct, 0, true);
+  let done = false;
+  const finalize = () => {{
+    if (done) return;
+    done = true;
+    lbTrack.removeEventListener('transitionend', onEnd);
+    if (slideAnimTimer) {{ clearTimeout(slideAnimTimer); slideAnimTimer = null; }}
+    slideAnimFinish = null;
+    rotateTrackSlots(dir);
+    setTrackPosition(-33.333333, 0, false);
+    showLb(targetIdx, false, true);
+  }};
+  const onEnd = (ev) => {{
+    if (ev.target === lbTrack && ev.propertyName === 'transform') finalize();
+  }};
+  slideAnimFinish = finalize;
+  lbTrack.addEventListener('transitionend', onEnd);
+  slideAnimTimer = setTimeout(finalize, 380);
+}}
+
+async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
   if (!lbItems.length) return;
-  if (!fromSlide && slideTimer) startSlideTimer();
+  if (!fromSlide && lbMode === 'slideshow') startSlideTimer();
   lbIdx = Math.max(0, Math.min(idx, lbItems.length - 1));
   const seq = ++lbLoadSeq;
   const item = lbItems[lbIdx];
   resetVideo();
-  lbImg.hidden = true;
   lbMsg.hidden = true;
+  if (lbMode === 'zoom') {{
+    lbMode = 'browse';
+  }}
+  zoomScale = 1;
+  panX = 0;
+  panY = 0;
+  lbImgCur.classList.remove('anim');
+  lbImgCur.style.transform = '';
 
   lbTitle.textContent = item.title;
   lbCount.textContent = (lbIdx + 1) + ' / ' + lbItems.length;
   lbRaw.href = item.raw;
   lbDl.href = item.raw + '?download=1';
+  if (!lb.hidden) syncLbUrl(item, false);
   lbPrev.disabled = lbIdx === 0;
   lbNext.disabled = lbIdx === lbItems.length - 1;
   lbZout.hidden = item.kind !== 'image';
   lbZoom.hidden = false;
   lbZin.hidden = item.kind !== 'image';
+  if (lbSlideGrp) lbSlideGrp.hidden = item.kind !== 'image';
 
   if (item.kind === 'image') {{
-    lbImg.src = item.view || item.raw;
-    lbImg.hidden = false;
-    applyZoomUi();
-    for (const n of [lbIdx - 1, lbIdx + 1]) {{
-      if (lbItems[n] && lbItems[n].kind === 'image') {{ const pre = new Image(); pre.src = lbItems[n].view || lbItems[n].raw; }}
+    const targetUrl = item.view || item.raw;
+    lbTrack.hidden = false;
+    const commitImage = () => {{
+      if (seq !== lbLoadSeq || lb.hidden) return;
+      if (lbImgCur.getAttribute('src') !== targetUrl) lbImgCur.src = targetUrl;
+      lbImgCur.hidden = false;
+      lbMsg.hidden = true;
+      setTrackPosition(-33.333333, 0, false);
+      syncModeUi();
+      syncNeighborSlots();
+    }};
+    if (instantFromTrack || (lbImgCur.getAttribute('src') === targetUrl && lbImgCur.complete && lbImgCur.naturalWidth > 0)) {{
+      commitImage();
+      return;
     }}
+    const hasCurrent = !lbImgCur.hidden && Boolean(lbImgCur.getAttribute('src')) && lbImgCur.naturalWidth > 0;
+    if (!hasCurrent) lbImgCur.hidden = true;
+    preloadImage(targetUrl).then(commitImage).catch(() => {{
+      if (seq !== lbLoadSeq || lb.hidden) return;
+      lbImgCur.hidden = true;
+      lbMsg.textContent = 'Could not render image — try Raw or Download above.';
+      lbMsg.hidden = false;
+    }});
   }} else if (item.kind === 'video') {{
-    stopSlide();
+    lbTrack.hidden = true;
+    stopSlideTimer();
+    lbMode = 'browse';
     lbVid.src = item.raw;
     lbVid.hidden = false;
-    applyZoomUi();
+    syncModeUi();
     lbVid.play().catch(() => {{}});
   }} else if (item.kind === 'legacy-video') {{
-    stopSlide();
-    applyZoomUi();
+    lbTrack.hidden = true;
+    stopSlideTimer();
+    lbMode = 'browse';
+    syncModeUi();
     lbMsg.textContent = 'Preparing H.264 stream (first play transcodes on the fly)…';
     lbMsg.hidden = false;
     try {{
@@ -2550,7 +3220,7 @@ async function showLb(idx, fromSlide = false) {{
       lbMsg.hidden = true;
       lbVid.src = data.stream;
       lbVid.hidden = false;
-      applyZoomUi();
+      syncModeUi();
       lbVid.play().catch(() => {{}});
     }} catch (err) {{
       if (seq !== lbLoadSeq || lb.hidden) return;
@@ -2559,25 +3229,117 @@ async function showLb(idx, fromSlide = false) {{
   }}
 }}
 
-function openLb(rawHref) {{
+function openLb(rawHref, opts = {{}}) {{
   lbItems = collectVisibleMedia();
   const idx = lbItems.findIndex((x) => x.raw === rawHref);
   if (idx < 0) return;
+  lbReturnScrollY = window.scrollY;
+  pendingScrollRestore = null;
+  lbMode = 'browse';
+  vidFill = false;
   lb.hidden = false;
+  syncLbViewport();
+  if (opts.fromUrl) {{
+    lbPushedHistory = false;
+  }} else {{
+    syncLbUrl(lbItems[idx], true);
+  }}
   showLb(idx);
   showLbChrome(true);
-  lbClose.focus();
+  try {{ lbClose.focus({{preventScroll: true}}); }} catch {{ lbClose.focus(); }}
 }}
 
-function closeLb() {{
+function closeLb(fromPopState = false) {{
+  finishPendingSlideAnim();
+  clearTimeout(lbUrlTimer);
+  lbUrlTimer = null;
+  const lastItem = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+  const scrollTarget = {{path: lastItem ? lastItem.relpath : '', y: lbReturnScrollY}};
+  const wasFs = Boolean(getFsEl());
+  const shouldPopHistory = !fromPopState && lbPushedHistory;
+  lbPushedHistory = false;
   clearTimeout(chromeTimer);
-  lb.classList.remove('chrome-hidden');
-  stopSlide();
-  setZoom(false);
-  resetVideo();
+  chromeTimer = null;
+  overBar = false;
+  slideMenuOpen = false;
+  stopSlideTimer();
+  lbMode = 'browse';
+  zoomScale = 1;
+  panX = 0;
+  panY = 0;
+  lb.classList.remove('chrome-hidden', 'slideshow-active');
   lb.hidden = true;
-  lbImg.removeAttribute('src');
+  lb.style.top = '';
+  lb.style.left = '';
+  lb.style.width = '';
+  lb.style.height = '';
+  if (wasFs) pendingScrollRestore = scrollTarget;
+  exitLbFullscreen();
+  resetVideo();
+  lbTrack.hidden = true;
+  for (const im of [lbImgPrev, lbImgCur, lbImgNext]) {{
+    im.removeAttribute('src');
+    im.style.transform = '';
+    im.hidden = true;
+  }}
+  syncModeUi();
+  if (shouldPopHistory) {{
+    try {{ history.back(); }} catch {{}}
+  }} else if (!fromPopState) {{
+    try {{ history.replaceState(null, '', buildCleanFolderUrl()); }} catch {{}}
+  }}
+  restoreGalleryScroll(scrollTarget);
+  setTimeout(saveGalleryScroll, 400);
 }}
+
+window.addEventListener('popstate', () => {{
+  const v = new URLSearchParams(location.search).get('view');
+  if (!v) {{
+    if (!lb.hidden) closeLb(true);
+  }} else if (lb.hidden) {{
+    const match = findMediaByViewParam(v);
+    if (match) openLb(itemRawHref(match), {{fromUrl: true}});
+  }}
+}});
+
+if (lbShare) {{
+  lbShare.addEventListener('click', async (e) => {{
+    e.stopPropagation();
+    const item = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+    if (!item) return;
+    const shareUrl = buildViewUrl(item);
+    if (typeof navigator.share === 'function') {{
+      try {{
+        await navigator.share({{title: item.title, url: shareUrl}});
+        return;
+      }} catch (err) {{
+        if (err && err.name === 'AbortError') return;
+      }}
+    }}
+    try {{
+      await navigator.clipboard.writeText(shareUrl);
+      showLbToast('MediaServe link copied');
+    }} catch {{
+      showLbToast('Copy URL from address bar');
+    }}
+  }});
+}}
+
+refreshList().then(() => {{
+  if (initialRestoreDone) return;
+  initialRestoreDone = true;
+  if (INITIAL_VIEW_PARAM) {{
+    const match = findMediaByViewParam(INITIAL_VIEW_PARAM);
+    if (match) {{
+      openLb(itemRawHref(match), {{fromUrl: true}});
+      return;
+    }}
+  }}
+  try {{
+    const saved = JSON.parse(localStorage.getItem(SCROLL_STORAGE_KEY) || 'null');
+    if (saved && (saved.path || saved.y > 0)) restoreGalleryScroll(saved);
+  }} catch {{}}
+}});
 
 document.addEventListener('click', (event) => {{
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -2590,78 +3352,371 @@ document.addEventListener('click', (event) => {{
 lbPrev.addEventListener('click', (e) => {{ e.stopPropagation(); if (lbIdx > 0) showLb(lbIdx - 1); }});
 lbNext.addEventListener('click', (e) => {{ e.stopPropagation(); if (lbIdx < lbItems.length - 1) showLb(lbIdx + 1); }});
 lbZout.addEventListener('click', (e) => {{ e.stopPropagation(); stepZoom(-1); }});
-lbZoom.addEventListener('click', (e) => {{ e.stopPropagation(); setZoom(!zoomed); }});
+lbZoom.addEventListener('click', (e) => {{
+  e.stopPropagation();
+  if (!lbVid.hidden) {{ vidFill = !vidFill; syncModeUi(); return; }}
+  if (lbMode === 'zoom') resetZoomState(true);
+  else zoomTo(2, null, null, true);
+}});
 lbZin.addEventListener('click', (e) => {{ e.stopPropagation(); stepZoom(1); }});
 lbSlide.addEventListener('click', (e) => {{ e.stopPropagation(); toggleSlide(); }});
-lbClose.addEventListener('click', closeLb);
-lbStage.addEventListener('dblclick', (e) => {{
-  if (e.target instanceof Element && e.target.closest('button,video')) return;
-  if (!lbImg.hidden) setZoom(!zoomed);
+if (lbFs) lbFs.addEventListener('click', (e) => {{
+  e.stopPropagation();
+  if (getFsEl() === lb) exitLbFullscreen();
+  else {{ slideEnteredFs = false; enterLbFullscreen(); }}
 }});
+if (lbSlideSec) {{
+  lbSlideSec.addEventListener('pointerdown', (e) => {{ e.stopPropagation(); slideMenuOpen = true; showLbChrome(false); }});
+  lbSlideSec.addEventListener('click', (e) => {{ e.stopPropagation(); }});
+  lbSlideSec.addEventListener('focus', () => {{ slideMenuOpen = true; showLbChrome(false); }});
+  lbSlideSec.addEventListener('blur', () => {{
+    slideMenuOpen = false;
+    if (lbMode === 'slideshow') hideLbChrome();
+    else showLbChrome(true);
+  }});
+  lbSlideSec.addEventListener('change', (e) => {{
+    e.stopPropagation();
+    slideMenuOpen = false;
+    setSlideSec(Number(lbSlideSec.value), true);
+    lbSlideSec.blur();
+    if (lbMode === 'slideshow') hideLbChrome();
+  }});
+}}
+lbClose.addEventListener('click', closeLb);
+
+let wheelSwipeX = 0;
+let wheelSwipeReset = null;
+let wheelSwipeLocked = false;
+let wheelLastDir = 0;
+let wheelMinAbsDx = Infinity;
+let wheelLastAdvanceTime = 0;
 lbStage.addEventListener('wheel', (e) => {{
-  if (lb.hidden || lbImg.hidden) return;
+  if (!isImageActive()) return;
   e.preventDefault();
-  stepZoom(e.deltaY < 0 ? 1 : -1);
+  if (e.ctrlKey) {{
+    zoomTo(zoomScale * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY, false);
+  }} else if (lbMode === 'zoom') {{
+    if (Math.abs(e.deltaX) > 0 || e.shiftKey) {{
+      panX -= e.deltaX;
+      panY -= e.deltaY;
+      clampPan();
+      applyCurTransform(false);
+    }} else if (e.deltaY !== 0) {{
+      stepZoom(e.deltaY < 0 ? 1 : -1);
+    }}
+  }} else if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {{
+    const now = Date.now();
+    const absDx = Math.abs(e.deltaX);
+    const curDir = e.deltaX > 0 ? 1 : -1;
+    clearTimeout(wheelSwipeReset);
+    wheelSwipeReset = setTimeout(() => {{
+      wheelSwipeX = 0;
+      wheelSwipeLocked = false;
+      wheelMinAbsDx = Infinity;
+    }}, 130);
+    if (wheelSwipeLocked) {{
+      if (slideAnimFinish) {{
+        if (absDx < wheelMinAbsDx) wheelMinAbsDx = absDx;
+        return;
+      }}
+      const reversed = curDir !== wheelLastDir && absDx >= 10;
+      const spiked = (now - wheelLastAdvanceTime >= 360) && (absDx > Math.max(22, wheelMinAbsDx * 1.8 + 14));
+      if (reversed || spiked) {{
+        wheelSwipeLocked = false;
+        wheelSwipeX = 0;
+        wheelMinAbsDx = Infinity;
+      }} else {{
+        if (absDx < wheelMinAbsDx) wheelMinAbsDx = absDx;
+        return;
+      }}
+    }}
+    wheelSwipeX += e.deltaX;
+    if (Math.abs(wheelSwipeX) >= 50) {{
+      const dir = wheelSwipeX > 0 ? 1 : -1;
+      wheelSwipeX = 0;
+      wheelSwipeLocked = true;
+      wheelLastDir = dir;
+      wheelMinAbsDx = absDx;
+      wheelLastAdvanceTime = now;
+      slideTrackTo(dir);
+    }}
+  }} else if (e.deltaY !== 0) {{
+    stepZoom(e.deltaY < 0 ? 1 : -1);
+  }}
 }}, {{passive: false}});
 
 document.addEventListener('keydown', (event) => {{
   if (lb.hidden) return;
   const onVideo = document.activeElement === lbVid;
+  const onSelect = document.activeElement === lbSlideSec;
+  const hasMod = event.metaKey || event.ctrlKey || event.altKey;
   if (event.key === 'Escape') {{ event.preventDefault(); closeLb(); }}
+  else if (onSelect || hasMod) return;
   else if (event.key === 'ArrowLeft' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx > 0) showLb(lbIdx - 1); }}
   else if (event.key === 'ArrowRight' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx < lbItems.length - 1) showLb(lbIdx + 1); }}
-  else if (event.key === 'ArrowUp' && !onVideo && !lbImg.hidden) {{ event.preventDefault(); stepSlideSpeed(true); }}
-  else if (event.key === 'ArrowDown' && !onVideo && !lbImg.hidden) {{ event.preventDefault(); stepSlideSpeed(false); }}
-  else if ((event.key === 'f' || event.key === 'F' || event.key === 'z' || event.key === 'Z') && (!lbImg.hidden || !lbVid.hidden)) {{ event.preventDefault(); setZoom(!zoomed); }}
-  else if ((event.key === '+' || event.key === '=') && !lbImg.hidden) {{ event.preventDefault(); stepZoom(1); }}
-  else if ((event.key === '-' || event.key === '_') && !lbImg.hidden) {{ event.preventDefault(); stepZoom(-1); }}
-  else if (event.key === '0' && !lbImg.hidden) {{ event.preventDefault(); setZoom(false); }}
-  else if (event.key === ' ' && !onVideo && !lbImg.hidden) {{ event.preventDefault(); toggleSlide(); }}
+  else if (event.key === 'ArrowUp' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(true); }}
+  else if (event.key === 'ArrowDown' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(false); }}
+  else if ((event.key === 'f' || event.key === 'F') && canFullscreen()) {{
+    event.preventDefault();
+    if (getFsEl() === lb) exitLbFullscreen();
+    else {{ slideEnteredFs = false; enterLbFullscreen(); }}
+  }}
+  else if ((event.key === 'z' || event.key === 'Z') && (isImageActive() || !lbVid.hidden)) {{
+    event.preventDefault();
+    if (!lbVid.hidden) {{ vidFill = !vidFill; syncModeUi(); }}
+    else if (lbMode === 'zoom') resetZoomState(true);
+    else zoomTo(2, null, null, true);
+  }}
+  else if ((event.key === '+' || event.key === '=') && isImageActive()) {{ event.preventDefault(); stepZoom(1); }}
+  else if ((event.key === '-' || event.key === '_') && isImageActive()) {{ event.preventDefault(); stepZoom(-1); }}
+  else if (event.key === '0' && isImageActive()) {{ event.preventDefault(); resetZoomState(true); }}
+  else if (event.key === ' ' && !onVideo && isImageActive()) {{ event.preventDefault(); toggleSlide(); }}
 }});
 
-let dragStartX = null, dragStartY = null;
-let dragDx = 0, dragDy = 0;
-let basePanX = 0, basePanY = 0;
-let dragId = null;
+// Mouse / pen drag on desktop (touch handled exclusively by TouchEvents below)
+let mouseDrag = null;
+let lastMouseClickTime = 0, lastMouseClickX = 0, lastMouseClickY = 0;
 lbStage.addEventListener('pointerdown', (e) => {{
-  if (e.target instanceof Element && e.target.closest('button,video')) return;
-  if (e.pointerType === 'touch' && !zoomed) return;
-  dragStartX = e.clientX;
-  dragStartY = e.clientY;
-  dragDx = 0; dragDy = 0;
-  basePanX = panX; basePanY = panY;
-  dragId = e.pointerId;
-  lbStage.classList.add('dragging');
-  try {{ lbStage.setPointerCapture(dragId); }} catch {{}}
+  if (e.pointerType === 'touch' || e.button !== 0 || !isImageActive()) return;
+  if (e.target instanceof Element && e.target.closest('button,video,select')) return;
+  finishPendingSlideAnim();
+  mouseDrag = {{
+    id: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    startTime: Date.now(),
+    dx: 0,
+    dy: 0,
+    basePanX: panX,
+    basePanY: panY,
+    captured: false,
+  }};
 }});
 lbStage.addEventListener('pointermove', (e) => {{
-  if (dragStartX === null || e.pointerId !== dragId) return;
-  dragDx = e.clientX - dragStartX;
-  dragDy = e.clientY - dragStartY;
-  if (zoomed && !lbImg.hidden) {{
-    panX = basePanX + dragDx;
-    panY = basePanY + dragDy;
-    applyZoomTransform();
-  }} else if (!lbImg.hidden) {{
-    lbImg.style.transform = 'translateX(' + dragDx + 'px)';
+  if (e.pointerType === 'touch' || !mouseDrag || e.pointerId !== mouseDrag.id) return;
+  const dx = e.clientX - mouseDrag.startX;
+  const dy = e.clientY - mouseDrag.startY;
+  mouseDrag.dx = dx;
+  mouseDrag.dy = dy;
+  if (!mouseDrag.captured && Math.hypot(dx, dy) >= 14) {{
+    mouseDrag.captured = true;
+    lbStage.classList.add('dragging');
+    try {{ lbStage.setPointerCapture(e.pointerId); }} catch {{}}
+  }}
+  if (!mouseDrag.captured) return;
+  if (lbMode === 'zoom') {{
+    panX = mouseDrag.basePanX + dx;
+    panY = mouseDrag.basePanY + dy;
+    applyCurTransform(false);
+  }} else {{
+    const atEdge = (dx > 0 && lbIdx === 0) || (dx < 0 && lbIdx === lbItems.length - 1);
+    setTrackPosition(-33.333333, atEdge ? dx * 0.25 : dx, false);
   }}
 }});
-function endDrag(e) {{
-  if (dragStartX === null || e.pointerId !== dragId) return;
-  const dx = dragDx;
-  dragStartX = null; dragStartY = null;
-  dragDx = 0; dragDy = 0;
+function endMouseDrag(e) {{
+  if (e.pointerType === 'touch' || !mouseDrag || e.pointerId !== mouseDrag.id) return;
+  const md = mouseDrag;
+  mouseDrag = null;
   lbStage.classList.remove('dragging');
-  try {{ lbStage.releasePointerCapture(dragId); }} catch {{}}
-  dragId = null;
-  if (zoomed && !lbImg.hidden) return;
-  if (dx <= -55 && lbIdx < lbItems.length - 1) showLb(lbIdx + 1);
-  else if (dx >= 55 && lbIdx > 0) showLb(lbIdx - 1);
-  else if (!lbImg.hidden) lbImg.style.transform = '';
+  if (md.captured) {{
+    try {{ lbStage.releasePointerCapture(e.pointerId); }} catch {{}}
+  }}
+  if (!md.captured) {{
+    setTrackPosition(-33.333333, 0, false);
+    if (e.type === 'pointerup') {{
+      lastMouseMoveX = e.clientX;
+      lastMouseMoveY = e.clientY;
+      const now = Date.now();
+      if (now - lastMouseClickTime < 450 && Math.hypot(e.clientX - lastMouseClickX, e.clientY - lastMouseClickY) < 40) {{
+        lastMouseClickTime = 0;
+        toggleSlide();
+      }} else {{
+        lastMouseClickTime = now;
+        lastMouseClickX = e.clientX;
+        lastMouseClickY = e.clientY;
+        if (lb.classList.contains('chrome-hidden')) showLbChrome(true);
+        else {{ ignoreMouseWakeUntil = now + 250; hideLbChrome(); }}
+      }}
+    }}
+    return;
+  }}
+  if (lbMode === 'zoom') {{
+    clampPan();
+    applyCurTransform(true);
+    return;
+  }}
+  const dt = Math.max(1, Date.now() - md.startTime);
+  const vel = Math.abs(md.dx) / dt;
+  const stageW = lbStage.clientWidth || window.innerWidth;
+  if (Math.abs(md.dx) >= stageW * 0.16 || (Math.abs(md.dx) >= 28 && vel > 0.3)) {{
+    slideTrackTo(md.dx < 0 ? 1 : -1);
+  }} else {{
+    setTrackPosition(-33.333333, 0, true);
+  }}
 }}
-lbStage.addEventListener('pointerup', endDrag);
-lbStage.addEventListener('pointercancel', endDrag);
+lbStage.addEventListener('pointerup', endMouseDrag);
+lbStage.addEventListener('pointercancel', endMouseDrag);
 
+// Dedicated TouchEvents + GestureEvents for iPadOS / iOS (3-mode + 3-slide track + pure GPU zoom)
+for (const evName of ['gesturestart', 'gesturechange', 'gestureend']) {{
+  lb.addEventListener(evName, (e) => {{
+    if (isImageActive()) e.preventDefault();
+  }}, {{passive: false}});
+}}
+
+let pinch = null;
+let touchDrag = null;
+let lastTapTime = 0, lastTapX = 0, lastTapY = 0;
+
+function beginTouchPinch(touches) {{
+  if (touches.length < 2 || !isImageActive()) return;
+  finishPendingSlideAnim();
+  setTrackPosition(-33.333333, 0, false);
+  touchDrag = null;
+  if (lbMode === 'slideshow') stopSlideTimer();
+  const t0 = touches[0], t1 = touches[1];
+  const rect = lbStage.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const midX = (t0.clientX + t1.clientX) / 2;
+  const midY = (t0.clientY + t1.clientY) / 2;
+  const startScale = zoomScale;
+  pinch = {{
+    startDist: Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)),
+    startScale,
+    cx,
+    cy,
+    ux: (midX - cx - panX) / startScale,
+    uy: (midY - cy - panY) / startScale,
+  }};
+  lbImgCur.classList.remove('anim');
+}}
+
+lbStage.addEventListener('touchstart', (e) => {{
+  if (!isImageActive()) return;
+  if (e.target instanceof Element && e.target.closest('button,video,select')) return;
+  e.preventDefault();
+  if (e.touches.length >= 2) {{
+    beginTouchPinch(e.touches);
+    return;
+  }}
+  if (e.touches.length === 1) {{
+    finishPendingSlideAnim();
+    const t = e.touches[0];
+    touchDrag = {{
+      startX: t.clientX,
+      startY: t.clientY,
+      startTime: Date.now(),
+      dx: 0,
+      dy: 0,
+      basePanX: panX,
+      basePanY: panY,
+      moved: false,
+    }};
+    lbImgCur.classList.remove('anim');
+  }}
+}}, {{passive: false}});
+
+lbStage.addEventListener('touchmove', (e) => {{
+  if (!isImageActive()) return;
+  if (!pinch && !touchDrag) return;
+  e.preventDefault();
+  if (e.touches.length >= 2) {{
+    if (!pinch) beginTouchPinch(e.touches);
+    const t0 = e.touches[0], t1 = e.touches[1];
+    const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+    const mx = (t0.clientX + t1.clientX) / 2;
+    const my = (t0.clientY + t1.clientY) / 2;
+    const nextScale = Math.max(0.75, Math.min(6, pinch.startScale * (dist / pinch.startDist)));
+    zoomScale = nextScale;
+    panX = (mx - pinch.cx) - pinch.ux * nextScale;
+    panY = (my - pinch.cy) - pinch.uy * nextScale;
+    lbMode = nextScale > 1.02 ? 'zoom' : 'browse';
+    applyCurTransform(false);
+    return;
+  }}
+  if (e.touches.length === 1 && !pinch && touchDrag) {{
+    const t = e.touches[0];
+    const dx = t.clientX - touchDrag.startX;
+    const dy = t.clientY - touchDrag.startY;
+    touchDrag.dx = dx;
+    touchDrag.dy = dy;
+    if (Math.hypot(dx, dy) >= 18) touchDrag.moved = true;
+    if (lbMode === 'zoom') {{
+      panX = touchDrag.basePanX + dx;
+      panY = touchDrag.basePanY + dy;
+      applyCurTransform(false);
+    }} else if (touchDrag.moved && Math.abs(dx) > Math.abs(dy) * 0.8) {{
+      const atEdge = (dx > 0 && lbIdx === 0) || (dx < 0 && lbIdx === lbItems.length - 1);
+      setTrackPosition(-33.333333, atEdge ? dx * 0.25 : dx, false);
+    }}
+  }}
+}}, {{passive: false}});
+
+function endTouch(e) {{
+  if (pinch) {{
+    if (e.touches.length < 2) {{
+      pinch = null;
+      if (zoomScale <= 1.03) {{
+        resetZoomState(true);
+      }} else {{
+        lbMode = 'zoom';
+        clampPan();
+        applyCurTransform(true);
+      }}
+      if (e.touches.length === 1 && lbMode === 'zoom') {{
+        const t = e.touches[0];
+        touchDrag = {{
+          startX: t.clientX,
+          startY: t.clientY,
+          startTime: Date.now(),
+          dx: 0,
+          dy: 0,
+          basePanX: panX,
+          basePanY: panY,
+          moved: true,
+        }};
+      }} else {{
+        touchDrag = null;
+      }}
+    }}
+    return;
+  }}
+  if (!touchDrag || e.touches.length > 0) return;
+  const td = touchDrag;
+  touchDrag = null;
+  if (!td.moved && e.type === 'touchend') {{
+    setTrackPosition(-33.333333, 0, false);
+    const now = Date.now();
+    if (now - lastTapTime < 450 && Math.hypot(td.startX - lastTapX, td.startY - lastTapY) < 60) {{
+      lastTapTime = 0;
+      toggleSlide();
+    }} else {{
+      lastTapTime = now;
+      lastTapX = td.startX;
+      lastTapY = td.startY;
+      // Single tap: toggle/peek bottom bar (in slideshow, peeks controls while keeping playback running)
+      if (lb.classList.contains('chrome-hidden')) showLbChrome(true);
+      else hideLbChrome();
+    }}
+    return;
+  }}
+  if (lbMode === 'zoom') {{
+    clampPan();
+    applyCurTransform(true);
+    return;
+  }}
+  const dt = Math.max(1, Date.now() - td.startTime);
+  const vel = Math.abs(td.dx) / dt;
+  const stageW = lbStage.clientWidth || window.innerWidth;
+  const isHoriz = Math.abs(td.dx) > Math.abs(td.dy) * 1.1;
+  const shouldAdvance = isHoriz && (Math.abs(td.dx) >= stageW * 0.16 || (Math.abs(td.dx) >= 24 && vel > 0.3));
+  if (shouldAdvance && td.dx < 0 && lbIdx < lbItems.length - 1) slideTrackTo(1);
+  else if (shouldAdvance && td.dx > 0 && lbIdx > 0) slideTrackTo(-1);
+  else setTrackPosition(-33.333333, 0, true);
+}}
+lbStage.addEventListener('touchend', endTouch, {{passive: false}});
+lbStage.addEventListener('touchcancel', endTouch, {{passive: false}});
 const themeBtn = document.getElementById('theme-btn');
 if (themeBtn) {{
   const syncThemeBtn = () => {{
@@ -2757,7 +3812,53 @@ document.addEventListener('keydown', (e) => {{
     e.preventDefault();
     if (UNLOCKED) doLock();
     else openUnlockModal('unlock');
+    return;
   }}
+  if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && lb.hidden && (!unlockModal || unlockModal.hidden)) {{
+    const active = document.activeElement;
+    if (active instanceof Element) {{
+      if (active.matches('input,textarea,select,button')) return;
+      const focusedMedia = active.closest('a[data-media]');
+      if (focusedMedia) {{
+        e.preventDefault();
+        openLb(focusedMedia.dataset.raw);
+        return;
+      }}
+      if (active.closest('a[href]')) return;
+    }}
+    const container = viewMode === 'grid' ? gridEl : rowsBody;
+    const links = container.querySelectorAll('a[data-media]');
+    if (!links.length) return;
+    const midY = window.innerHeight / 2;
+    const midX = window.innerWidth / 2;
+    let best = null;
+    let bestScore = Infinity;
+    for (const a of links) {{
+      const r = a.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      const dy = Math.abs((r.top + r.bottom) / 2 - midY);
+      const dx = Math.abs((r.left + r.right) / 2 - midX);
+      const score = dy * 2 + dx * 0.35;
+      if (score < bestScore) {{ bestScore = score; best = a; }}
+    }}
+    if (best) {{
+      e.preventDefault();
+      openLb(best.dataset.raw);
+    }}
+  }}
+}});
+rowsBody.addEventListener('dblclick', (e) => {{
+  if (e.target instanceof Element && e.target.closest('button,a.dl')) return;
+  const tr = e.target instanceof Element ? e.target.closest('tr') : null;
+  if (!tr) return;
+  const mediaLink = tr.querySelector('a[data-media]');
+  if (mediaLink) {{
+    e.preventDefault();
+    openLb(mediaLink.dataset.raw);
+    return;
+  }}
+  const navLink = tr.querySelector('td.name a[href]');
+  if (navLink) location.href = navLink.href;
 }});
 rowsBody.addEventListener('click', async (e) => {{
   const foldBtn = e.target.closest('button.fold-btn');
@@ -2785,7 +3886,68 @@ rowsBody.addEventListener('click', async (e) => {{
     headers: {{'Content-Type': 'application/json'}},
     body: JSON.stringify({{path: relPath, hidden: !currentlyHidden}}),
   }});
-  if (resp.ok) location.reload();
+  if (!resp.ok) return;
+  const nextHidden = !currentlyHidden;
+  const norm = relPath.replace(/^\\/+|\\/+$/g, '');
+  const matchesHiddenPath = (p) => {{
+    const np = String(p || '').replace(/^\\/+|\\/+$/g, '');
+    return np === norm || np.startsWith(norm + '/');
+  }};
+  if (nextHidden && !UNLOCKED) {{
+    for (const arr of [INITIAL_ITEMS, rawItems, activeItems]) {{
+      for (let i = arr.length - 1; i >= 0; i--) {{
+        if (matchesHiddenPath(arr[i].path)) arr.splice(i, 1);
+      }}
+    }}
+    let removedRendered = 0;
+    for (const tr of [...rowsBody.querySelectorAll('tr[data-item-path]')]) {{
+      if (matchesHiddenPath(tr.dataset.itemPath)) {{ tr.remove(); removedRendered++; }}
+    }}
+    for (const card of [...gridEl.querySelectorAll('a.card[data-item-path]')]) {{
+      if (matchesHiddenPath(card.dataset.itemPath)) card.remove();
+    }}
+    rendered = Math.max(0, rendered - removedRendered);
+    if (activeItems.length === 0) {{
+      rowsBody.insertAdjacentHTML('beforeend', '<tr><td colspan="4" class="empty">No matching items</td></tr>');
+      gridEl.insertAdjacentHTML('beforeend', '<p class="empty">No matching items</p>');
+    }}
+    sentinel.hidden = rendered >= activeItems.length;
+    updateSummary();
+  }} else {{
+    for (const arr of [INITIAL_ITEMS, rawItems, activeItems]) {{
+      for (const it of arr) {{
+        if (matchesHiddenPath(it.path)) it.is_hidden = nextHidden;
+      }}
+    }}
+    for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
+      if (!matchesHiddenPath(tr.dataset.itemPath)) continue;
+      tr.classList.toggle('is-hidden', nextHidden);
+      const b = tr.querySelector('button.hide-act');
+      if (b) {{
+        b.dataset.currentlyHidden = nextHidden ? '1' : '0';
+        b.title = nextHidden ? 'Unhide in MediaServe' : 'Hide in MediaServe';
+        b.textContent = nextHidden ? '👁' : '🙈';
+      }}
+      const tag = tr.querySelector('.hid-tag');
+      if (nextHidden && !tag) {{
+        const nameLink = tr.querySelector('td.name .row-main > div > a');
+        if (nameLink) nameLink.insertAdjacentHTML('afterend', '<span class="hid-tag">Hidden</span>');
+      }} else if (!nextHidden && tag) {{
+        tag.remove();
+      }}
+    }}
+    for (const card of gridEl.querySelectorAll('a.card[data-item-path]')) {{
+      if (!matchesHiddenPath(card.dataset.itemPath)) continue;
+      card.classList.toggle('is-hidden', nextHidden);
+      const tag = card.querySelector('.hid-tag');
+      if (nextHidden && !tag) {{
+        const ct = card.querySelector('.ctitle');
+        if (ct) ct.insertAdjacentHTML('beforeend', '<span class="hid-tag">Hidden</span>');
+      }} else if (!nextHidden && tag) {{
+        tag.remove();
+      }}
+    }}
+  }}
 }});
 
 const unmountBtn = document.getElementById('unmount-btn');
@@ -2830,7 +3992,10 @@ if (unmountBtn) {{
         page = f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{title}</title>
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png">

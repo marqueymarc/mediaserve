@@ -58,13 +58,14 @@ class ThumbCache:
         self._inflight_lock = threading.Lock()
         self._inflight: dict[str, threading.Event] = {}
 
-    def get_or_build(self, path: Path, st: os.stat_result) -> tuple[Path | None, bool]:
+    def get_or_build(self, path: Path, st: os.stat_result, max_dim: int | None = None) -> tuple[Path | None, bool]:
         """Returns (thumb_path, retryable)."""
         ext = path.suffix.lower()
         if ext not in ALL_THUMB_EXTS:
             return None, False
+        dim = self.max_dim if max_dim is None else max_dim
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        key = hashlib.sha256(f"{path}:{st.st_mtime_ns}:{st.st_size}:{self.max_dim}".encode("utf-8")).hexdigest()[:24]
+        key = hashlib.sha256(f"{path}:{st.st_mtime_ns}:{st.st_size}:{dim}".encode("utf-8")).hexdigest()[:24]
         out = self.cache_dir / f"{key}.jpg"
         if out.is_file():
             return out, False
@@ -93,7 +94,7 @@ class ThumbCache:
                     if ext in VIDEO_THUMB_EXTS:
                         if not FFMPEG_BIN:
                             return None, False
-                        vf = f"scale='min({self.max_dim},iw)':'min({self.max_dim},ih)':force_original_aspect_ratio=decrease"
+                        vf = f"scale='min({dim},iw)':'min({dim},ih)':force_original_aspect_ratio=decrease"
                         for seek in ("2", "0"):
                             proc = subprocess.run(
                                 [FFMPEG_BIN, "-nostdin", "-v", "error", "-ss", seek, "-i", str(path),
@@ -105,7 +106,7 @@ class ThumbCache:
                                 break
                     elif os.path.isfile(SIPS_BIN):
                         subprocess.run(
-                            [SIPS_BIN, "-Z", str(self.max_dim), "-s", "format", "jpeg", "-s", "formatOptions", "78",
+                            [SIPS_BIN, "-Z", str(dim), "-s", "format", "jpeg", "-s", "formatOptions", "78",
                              str(path), "--out", str(tmp)],
                             capture_output=True,
                             timeout=20,

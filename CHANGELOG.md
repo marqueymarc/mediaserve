@@ -2,6 +2,22 @@
 
 All notable changes to `mediaserve` are documented here.
 
+## [0.7.0] - 2026-12-20
+
+### Added
+- **3-mode media viewer (`browse`, `zoom`, `slideshow`) & native 3-slide swipe track:** Side-by-side `[prev | current | next]` DOM-recycled carousel with pre-decoded neighbors, smooth `340ms` slide transitions, macOS trackpad/Magic Mouse inertia-aware horizontal swiping, and GPU `translate3d + scale` pinch-zoom/panning.
+- **Touch-friendly slideshow timing & bottom control bar:** Added a paired slideshow interval selector (`1s`–`30s`) next to `▶ Slide`, docked the viewer controls to the bottom on both desktop and iPad (clear of browser tabs), and added `apple-mobile-web-app-capable` + `viewport-fit=cover` meta tags for standalone iPad Home Screen mode.
+- **Gallery thumbnail sizing (Grid & List) + `640px` hi-res thumbnails:** Added a persistent `−` / slider / `+` thumbnail size control (`110px–420px` in Grid with responsive `auto-fill` + `4:3` cards, `40px–240px` in List) with on-demand `/_thumb?...&w=640` upgrades for crisp Retina display.
+- **Sticky auto-hiding gallery header & anchor-preserving scroll:** `<header>` + `.subbar` tuck away on scroll down, reappear on scroll up or top-edge hover, and keep your topmost visible item anchored when changing filters, sort order, or List ↔ Grid view.
+- **Deep-linking (`?view=`), Hybrid Back, Native Share (`⤴ Share`), & auto scroll restore:** Opening an image pushes one history entry (`?view=<rel>`) and uses `replaceState` while swiping so Back closes the viewer once and goes to parent/root next; added `⤴ Share` (`navigator.share` / clipboard fallback) and persistent `localStorage` gallery scroll restore across browser restarts.
+- **Unlocked-only `🙈 Hidden` filter & `is:hidden` search token:** Filter directly to hidden items (combinable with `Images`, `Videos`, `Folders`, and `Recursive` via `/_api/search?hidden_only=1`), with zero leakage when locked.
+- **Keyboard & mouse shortcuts:** `Enter` in gallery opens focused or center-most media item; double-click anywhere on a List row opens it; `F` toggles viewer fullscreen; `Z` toggles `2×` zoom; `⌘`/`Ctrl`/`Alt` shortcuts pass through cleanly to macOS/browser; double-tap/double-click toggles slideshow.
+
+### Fixed
+- **Fill-mode advance flash & desktop sizing:** Eliminated unscaled native-resolution flashes during image/slideshow advance and fixed CSS Grid row stretching on desktop image view.
+- **iPad slideshow chrome & in-place privacy toggling:** Restricted hover tracking to mouse pointers so iPad slideshows immediately hide chrome; hiding/unhiding items updates the DOM in-place without reloading or jumping to the top; closing the viewer scrolls List/Grid to the last viewed image.
+- **Decoupled macOS slideshow from browser fullscreen:** Desktop slideshow runs cleanly in-window while `⛶` / `F` controls true fullscreen independently (iPad slideshows continue to auto-enter fullscreen to hide Safari's tab bar).
+
 ## [0.6.1] - 2026-12-15
 
 ### Fixed

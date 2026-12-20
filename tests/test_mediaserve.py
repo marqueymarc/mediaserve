@@ -286,6 +286,28 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body, b"hello world\n")
 
+        # Locked: hidden_only / is:hidden return empty and hidden-only button is omitted
+        code, body = self._get("/demo/")
+        self.assertEqual(code, 200)
+        self.assertNotIn(b'id="hidden-only-btn"', body)
+        code, body = self._get("/demo/_api/search?dir=/&q=is:hidden")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["results"], [])
+
+        # Unlocked: hidden-only button renders, and is:hidden / hidden_only=1 return only hidden items
+        code, body = self._get("/demo/", headers={"Cookie": cookie_pair})
+        self.assertEqual(code, 200)
+        self.assertIn(b'id="hidden-only-btn"', body)
+        code, body = self._get("/demo/_api/search?dir=/&q=is:hidden", headers={"Cookie": cookie_pair})
+        self.assertEqual(code, 200)
+        names_h = {r["name"] for r in json.loads(body)["results"]}
+        self.assertIn("nested.png", names_h)
+        self.assertNotIn("photo.jpg", names_h)
+        code, body = self._get("/demo/_api/search?dir=/&hidden_only=1&type=images", headers={"Cookie": cookie_pair})
+        self.assertEqual(code, 200)
+        names_hi = {r["name"] for r in json.loads(body)["results"]}
+        self.assertEqual(names_hi, {"nested.png"})
+
         # Admin passcode change requires current passcode
         req_bad = urllib.request.Request(
             self.base + "/_admin/api/roots/demo/passcode",
@@ -420,6 +442,38 @@ class ServerIntegrationTests(unittest.TestCase):
     def test_path_traversal_blocked(self) -> None:
         code, _ = self._get("/demo/../../etc/passwd")
         self.assertEqual(code, 404)
+
+    def test_gallery_and_lightbox_enhancements(self) -> None:
+        code, body = self._get("/demo/")
+        self.assertEqual(code, 200)
+        html_text = body.decode("utf-8")
+        # Slideshow timing selector & chrome-free slideshow / fullscreen / PWA meta
+        self.assertIn('id="lb-slide-sec"', html_text)
+        self.assertIn('id="lb-fs"', html_text)
+        self.assertIn('id="lb-track"', html_text)
+        self.assertIn("slideTrackTo", html_text)
+        self.assertIn("requestFullscreen", html_text)
+        self.assertIn("apple-mobile-web-app-capable", html_text)
+        self.assertIn(".lb.chrome-hidden,.lb.slideshow-active", html_text)
+        self.assertIn("viewport-fit=cover", html_text)
+        # Responsive thumbnail sizing controls & CSS (both Grid and List modes)
+        self.assertIn('id="thumb-range"', html_text)
+        self.assertIn("--list-thumb", html_text)
+        self.assertIn("listThumbSize", html_text)
+        self.assertIn("minmax(min(var(--thumb-min),100%),1fr)", html_text)
+        self.assertIn("aspect-ratio:4/3", html_text)
+        # Pinch-zoom, iOS viewport sync, scroll restore, and in-place hide
+        self.assertIn("beginTouchPinch", html_text)
+        self.assertIn("gesturestart", html_text)
+        self.assertIn('id="lb-share"', html_text)
+        self.assertIn("syncLbUrl", html_text)
+        self.assertIn("saveGalleryScroll", html_text)
+        self.assertIn("syncLbViewport", html_text)
+        self.assertIn("restoreGalleryScroll", html_text)
+        self.assertIn("data-item-path", html_text)
+        # /_thumb accepts w=640 query param cleanly (even if fake 4-byte jpg fails sips -> 404, not 500)
+        code_t, _ = self._get("/demo/_thumb?p=/photo.jpg&w=640")
+        self.assertIn(code_t, (200, 404))
 
 
 if __name__ == "__main__":
