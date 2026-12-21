@@ -367,7 +367,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     data = normalizeStoreData({version: out.version || 1, labels: out.labels});
     rebuildIndex();
     syncUi();
-    onChange();
+    onChange('data');
     return out;
   }
 
@@ -394,7 +394,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
       // Drop any deleted label IDs from active filter
       activeLabels = activeLabels.filter((id) => byId.has(id));
       syncUi();
-      onChange();
+      onChange('data');
       return data;
     }
     throw new Error('Labels changed elsewhere. Try again.');
@@ -440,7 +440,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     activeLabels = clean;
     labelMode = mode === 'any' ? 'any' : 'all';
     syncUi();
-    if (triggerChange) onChange();
+    if (triggerChange) onChange('filter');
   }
 
   function addFilterLabel(labelId) {
@@ -448,14 +448,14 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     if (!activeLabels.includes(labelId)) {
       activeLabels.push(labelId);
       syncUi();
-      onChange();
+      onChange('filter');
     }
   }
 
   function removeFilterLabel(labelId) {
     activeLabels = activeLabels.filter((id) => id !== labelId);
     syncUi();
-    onChange();
+    onChange('filter');
   }
 
   function toggleFavoritesFilter() {
@@ -517,7 +517,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
           modeBtn.addEventListener('click', () => {
             labelMode = labelMode === 'all' ? 'any' : 'all';
             syncUi();
-            onChange();
+            onChange('filter');
           });
           activeChipsEl.append(modeBtn);
         }

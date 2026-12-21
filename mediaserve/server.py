@@ -3255,18 +3255,20 @@ if (typeof window.createMediaServeLabels === 'function') {{
     initialEtag: LABELS_ETAG,
     writable: LABELS_WRITABLE,
     unlocked: UNLOCKED,
-    onChange: () => {{
+    onChange: (reason) => {{
       if (typeof syncLbLabelsUi === 'function') syncLbLabelsUi();
       syncFilterUrlParams();
-      // If we're in a truncated (>2000) recursive view with no active label filter,
-      // just re-render the current list in-place instead of re-walking the filesystem.
-      const hasLabelFilter = (labelMgr && labelMgr.getActiveLabels().length > 0)
-        || /(?:^|\\s)-?(?:label|tag):|is:(?:fav|favorite|favorites|labeled|tagged|unlabeled|untagged)\\b/i.test(filter.value);
-      if (recursive && recursiveCatalog === null && !hasLabelFilter && rawItems.length) {{
-        const anchors = captureVisibleAnchors();
-        applyCollapseFilter();
-        if (anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
-        return;
+      // Only take the in-place re-render fast path on item data edits (star/tag),
+      // NEVER when active label filters themselves were added/removed/cleared.
+      if (reason === 'data') {{
+        const hasLabelFilter = (labelMgr && labelMgr.getActiveLabels().length > 0)
+          || /(?:^|\\s)-?(?:label|tag):|is:(?:fav|favorite|favorites|labeled|tagged|unlabeled|untagged)\\b/i.test(filter.value);
+        if (recursive && recursiveCatalog === null && !hasLabelFilter && rawItems.length) {{
+          const anchors = captureVisibleAnchors();
+          applyCollapseFilter();
+          if (anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
+          return;
+        }}
       }}
       refreshList(true);
     }},
