@@ -4943,6 +4943,7 @@ function openRowElement(tr) {{
   }}
   return false;
 }}
+let suppressHoverSelectUntil = 0;
 function toggleFolderCollapse(rel, anchorPath = '') {{
   if (!rel) return;
   let beforeTop = null;
@@ -4955,13 +4956,23 @@ function toggleFolderCollapse(rel, anchorPath = '') {{
     }}
   }}
   const prevScrollY = window.scrollY;
+  const prevRendered = rendered;
+  const prevMinH = rowsBody.offsetHeight;
+  suppressHoverSelectUntil = Date.now() + 350;
   if (collapsedDirs.has(rel)) collapsedDirs.delete(rel);
   else collapsedDirs.add(rel);
   saveCollapsedDirs();
-  applyCollapseFilter();
+  // Lock min-height briefly so clearing rowsBody never causes the browser to clamp scrollY
+  if (prevMinH > 0) rowsBody.style.minHeight = prevMinH + 'px';
+  activeItems = collapsedDirs.size && recursive
+    ? rawItems.filter((it) => !isCollapsedDescendant(it.rel))
+    : rawItems;
+  const idx = anchorPath ? activeItems.findIndex((it) => it.path === anchorPath) : -1;
+  const targetRendered = Math.min(activeItems.length, Math.max(prevRendered, idx >= 0 ? idx + BATCH : BATCH));
+  rendered = 0;
+  while (rendered < targetRendered) appendBatch();
+  if (rendered === 0) appendBatch();
   if (anchorPath && beforeTop !== null) {{
-    const idx = activeItems.findIndex((it) => it.path === anchorPath);
-    while (idx >= rendered && rendered < activeItems.length) appendBatch();
     for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
       if (tr.dataset.itemPath === anchorPath) {{
         const afterTop = tr.getBoundingClientRect().top;
@@ -4973,7 +4984,9 @@ function toggleFolderCollapse(rel, anchorPath = '') {{
   }} else {{
     window.scrollTo({{top: prevScrollY, behavior: 'instant'}});
   }}
-  if (selectedPath) selectRowByPath(selectedPath, false);
+  requestAnimationFrame(() => {{ rowsBody.style.minHeight = ''; }});
+  if (anchorPath) selectRowByPath(anchorPath, false);
+  else if (selectedPath) selectRowByPath(selectedPath, false);
 }}
 
 const shortcutsBtn = document.getElementById('shortcuts-btn');
@@ -5121,6 +5134,7 @@ gridEl.addEventListener('click', (e) => {{
 }});
 rowsBody.addEventListener('pointerover', (e) => {{
   if (e.pointerType !== 'mouse' || viewMode !== 'list' || !lb.hidden) return;
+  if (Date.now() < suppressHoverSelectUntil) return;
   const tr = e.target instanceof Element ? e.target.closest('tr[data-item-path]') : null;
   if (!tr || tr.dataset.itemPath === selectedPath) return;
   selectedPath = tr.dataset.itemPath || '';
