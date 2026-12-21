@@ -23,8 +23,12 @@ def render_admin_html(config_path: str, ffmpeg_available: bool, app_prefix: str 
     return f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>MediaServe Admin</title>
+<link rel="manifest" href="{html.escape(ap)}/manifest.webmanifest">
 <link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png?v=3">
 <style>

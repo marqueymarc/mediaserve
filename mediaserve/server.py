@@ -287,6 +287,7 @@ def _offline_page(rt: RootRuntime, status_info: dict[str, Any], prefix: str, can
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{heading}</title>
+<link rel="manifest" href="{html.escape(app_prefix.rstrip('/'))}/manifest.webmanifest">
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
@@ -1047,6 +1048,26 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": "Not found."})
 
+    def _serve_manifest(self, head_only: bool, app_prefix: str = "") -> None:
+        ap = app_prefix.rstrip("/")
+        scope = f"{ap}/" if ap else "/"
+        manifest = {
+            "name": "MediaServe",
+            "short_name": "MediaServe",
+            "start_url": scope,
+            "scope": scope,
+            "display": "standalone",
+            "display_override": ["fullscreen", "standalone"],
+            "background_color": "#181512",
+            "theme_color": "#181512",
+            "icons": [
+                {"src": f"{ap}/apple-touch-icon.png?v=3", "sizes": "180x180", "type": "image/png"},
+                {"src": f"{ap}/favicon.png?v=3", "sizes": "512x512", "type": "image/png"},
+            ],
+        }
+        body = json.dumps(manifest).encode("utf-8")
+        self._send_bytes(200, "application/manifest+json; charset=utf-8", body, head_only=head_only, cache_control="no-cache")
+
     def _serve_index(self, head_only: bool, app_prefix: str = "") -> None:
         can_admin = self._can_access_admin()
         ap = app_prefix.rstrip("/")
@@ -1074,6 +1095,7 @@ class MediaServeHandler(BaseHTTPRequestHandler):
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>MediaServe</title>
+<link rel="manifest" href="{html.escape(ap)}/manifest.webmanifest">
 <link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png?v=3">
 <style>
@@ -1126,6 +1148,18 @@ tb.addEventListener('click', () => {{
   syncT();
 }});
 syncT();
+const _isStandalonePwa = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+if (_isStandalonePwa) {{
+  document.addEventListener('click', (e) => {{
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
+    if (!a || a.target === '_blank' || a.hasAttribute('download')) return;
+    const u = new URL(a.href, location.href);
+    if (u.origin !== location.origin) return;
+    e.preventDefault();
+    location.assign(u.href);
+  }});
+}}
 </script>
 </html>
 """
@@ -1136,6 +1170,9 @@ syncT();
         app_prefix, raw_path = self._strip_app_prefix(parsed.path)
         qs = parse_qs(parsed.query)
 
+        if raw_path == "/manifest.webmanifest":
+            self._serve_manifest(head_only, app_prefix=app_prefix)
+            return
         if raw_path in ("/favicon.png", "/favicon.ico") and _FAVICON_PNG:
             self._send_bytes(200, "image/png", _FAVICON_PNG, head_only=head_only, cache_control="public, max-age=86400")
             return
@@ -1238,6 +1275,9 @@ syncT();
             self.end_headers()
             return
 
+        if sub_path == "/manifest.webmanifest":
+            self._serve_manifest(head_only, app_prefix=app_prefix)
+            return
         if sub_path in ("/favicon.png", "/favicon.ico") and _FAVICON_PNG:
             self._send_bytes(200, "image/png", _FAVICON_PNG, head_only=head_only, cache_control="public, max-age=86400")
             return
@@ -1810,6 +1850,7 @@ syncT();
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{html.escape(title_path)}</title>
+<link rel="manifest" href="{html.escape(ap)}/manifest.webmanifest">
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
@@ -1852,12 +1893,15 @@ th,td{{padding:.42rem .75rem;text-align:left;border-bottom:1px solid var(--line)
 th{{font-size:.8rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--paper)}}
 th button{{background:none;border:0;color:inherit;font:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer;padding:0}}
 th button:hover{{color:var(--accent)}}
+tbody tr[data-item-path]{{cursor:pointer}}
 tbody tr:hover{{background:var(--hover)}}
+tbody tr.selected{{background:var(--hover);outline:2px solid var(--accent);outline-offset:-2px}}
 tbody tr:last-child td{{border-bottom:0}}
 td.name .row-main{{display:inline-flex;align-items:center;gap:.55rem;word-break:break-word}}
 td.name .row-main.nested{{border-left:2px solid var(--line);padding-left:.5rem}}
-button.fold-btn{{background:none;border:0;color:var(--muted);cursor:pointer;font:inherit;font-size:.82rem;line-height:1;width:1.1rem;padding:0;flex:none;text-align:center}}
-button.fold-btn:hover{{color:var(--accent)}}
+button.fold-btn{{background:none;border:0;color:var(--muted);cursor:pointer;font:inherit;font-size:1.25rem;line-height:1;min-width:2.2rem;min-height:2.2rem;padding:0;border-radius:5px;flex:none;display:inline-grid;place-items:center}}
+button.fold-btn:hover,button.fold-btn:active{{color:var(--accent);background:var(--hover)}}
+@media(pointer:coarse){{button.fold-btn{{min-width:2.75rem;min-height:2.75rem;font-size:1.5rem}}}}
 td.name a{{color:var(--ink);text-decoration:none}}
 td.name a:hover{{color:var(--accent);text-decoration:underline}}
 .ico{{flex:none;width:var(--list-thumb,48px);text-align:center;font-size:clamp(1.15rem,calc(var(--list-thumb,48px) * 0.45),3rem)}}
@@ -1907,7 +1951,11 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb[hidden]{{display:none}}
 .lb-bar{{position:absolute;bottom:0;left:0;right:0;z-index:3;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.55rem .75rem;padding:.65rem max(1rem,env(safe-area-inset-right)) max(.65rem,env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));background:#161412e6;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-top:1px solid #ffffff1a;font-size:.9rem;transition:opacity .22s ease,transform .22s ease}}
 .lb.chrome-hidden .lb-bar{{opacity:0;transform:translateY(100%);pointer-events:none}}
-.lb.chrome-hidden .lb-nav{{opacity:0;pointer-events:none}}
+.lb.chrome-hidden .lb-nav,.lb.chrome-hidden .lb-close-top{{opacity:0;pointer-events:none}}
+.lb-close-top{{position:absolute;top:max(.75rem,env(safe-area-inset-top));right:max(.75rem,env(safe-area-inset-right));z-index:5;width:3.1rem;height:3.1rem;border-radius:999px;border:1px solid #ffffff38;background:#161412cc;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#fff;font:600 1.55rem/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;display:grid;place-items:center;cursor:pointer;transition:opacity .22s ease,background .15s ease}}
+.lb-close-top:hover,.lb-close-top:active{{background:#161412f2;border-color:#fff}}
+#lb-close{{min-width:2.85rem;min-height:2.55rem;font-size:1.3rem;font-weight:600;padding:.25rem .72rem}}
+@media(pointer:coarse){{.lb-close-top{{width:3.4rem;height:3.4rem;font-size:1.7rem}}#lb-close{{min-width:3.15rem;min-height:2.85rem;font-size:1.45rem}}}}
 .lb-title{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:8rem;flex:1;user-select:text;-webkit-user-select:text;cursor:text}}
 .lb-count{{color:#b8afa3;font-variant-numeric:tabular-nums;white-space:nowrap}}
 .lb-acts{{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}}
@@ -1930,6 +1978,7 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb-slide-slot img.anim{{transition:transform .2s cubic-bezier(.22,.85,.32,1)}}
 .lb-slide-slot img[hidden]{{display:none}}
 .lb-stage video{{max-width:100%;max-height:100%;width:auto;height:auto;background:#000;border-radius:4px;touch-action:auto;z-index:1}}
+.lb.video-active .lb-stage{{padding:max(4rem,calc(env(safe-area-inset-top) + 3.4rem)) 0 max(4.6rem,calc(env(safe-area-inset-bottom) + 4.1rem))}}
 .lb-stage.video-fill video{{width:100%;height:100%;object-fit:contain;border-radius:0}}
 .lb-stage video[hidden],.lb-msg[hidden]{{display:none}}
 .lb-msg{{color:#d2c8bc;font-size:.95rem;text-align:center;padding:1rem}}
@@ -2005,6 +2054,7 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 </div>
 </div>
 <div id="lb" class="lb" role="dialog" aria-modal="true" aria-label="Media viewer" hidden>
+<button id="lb-close-top" class="lb-close-top" type="button" aria-label="Close">✕</button>
 <div class="lb-bar">
 <span id="lb-title" class="lb-title"></span>
 <span id="lb-count" class="lb-count"></span>
@@ -2090,7 +2140,7 @@ const THUMB_HIRES_PX = 200;
 const LIST_THUMB_MIN_PX = 40;
 const LIST_THUMB_MAX_PX = 240;
 const LIST_THUMB_HIRES_PX = 140;
-let recursive = false;
+let recursive = true;
 let hiddenOnly = false;
 let viewMode = 'list';
 let thumbSize = 170;
@@ -2101,16 +2151,40 @@ let sortBy = {json.dumps(sort_by)};
 let sortOrder = {json.dumps(order)};
 let rawItems = [];
 let activeItems = [];
+const COLLAPSED_STORAGE_KEY = LS_PREFIX + 'collapsed:' + CUR_DIR;
 let collapsedDirs = new Set();
+let selectedPath = '';
 let rendered = 0;
 let isTruncated = false;
 let recAbort = null;
 let filterTimer = null;
 
+function saveCollapsedDirs() {{
+  try {{
+    const arr = [...collapsedDirs];
+    if (arr.length) localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(arr));
+    else localStorage.removeItem(COLLAPSED_STORAGE_KEY);
+  }} catch {{}}
+}}
+
 try {{
   if (localStorage.getItem(LS_PREFIX + 'view') === 'grid') viewMode = 'grid';
-  if (localStorage.getItem(LS_PREFIX + 'recursive') === '1') recursive = true;
+  const savedRec = localStorage.getItem(LS_PREFIX + 'recursive');
+  if (savedRec === '0') recursive = false;
+  else if (savedRec === '1') recursive = true;
   if (UNLOCKED && localStorage.getItem(LS_PREFIX + 'hiddenOnly') === '1') hiddenOnly = true;
+  const savedCollapsed = JSON.parse(localStorage.getItem(COLLAPSED_STORAGE_KEY) || '[]');
+  if (Array.isArray(savedCollapsed)) {{
+    collapsedDirs = new Set(savedCollapsed.filter((s) => typeof s === 'string' && s.length > 0));
+  }}
+  const urlSortParams = new URLSearchParams(location.search);
+  if (!urlSortParams.has('sort')) {{
+    const savedSort = JSON.parse(localStorage.getItem(LS_PREFIX + 'sort') || 'null');
+    if (savedSort && ['name', 'size', 'mtime'].includes(savedSort.by) && ['asc', 'desc'].includes(savedSort.order)) {{
+      sortBy = savedSort.by;
+      sortOrder = savedSort.order;
+    }}
+  }}
   const savedThumb = Number(localStorage.getItem(LS_PREFIX + 'thumbSize'));
   if (Number.isFinite(savedThumb) && savedThumb >= THUMB_MIN_PX && savedThumb <= THUMB_MAX_PX) {{
     thumbSize = Math.round(savedThumb / 10) * 10;
@@ -2306,13 +2380,14 @@ function appendBatch() {{
     }}
     const rowCls = depth > 0 ? 'row-main nested' : 'row-main';
     const rowStyle = depth > 0 ? ' style="margin-left:' + (depth * 1.1).toFixed(2) + 'rem"' : '';
-    const trCls = it.is_hidden ? ' class="is-hidden"' : '';
+    const trCls = (it.is_hidden ? 'is-hidden' : '') + (selectedPath && it.path === selectedPath ? ' selected' : '');
+    const trAttrCls = trCls.trim() ? ' class="' + trCls.trim() + '"' : '';
     const cardCls = it.is_hidden ? 'card is-hidden' : 'card';
     const foldBtn = (recursive && it.is_dir)
-      ? '<button type="button" class="fold-btn" data-fold="' + escHtml(it.rel) + '" aria-expanded="' + (collapsedDirs.has(it.rel) ? 'false' : 'true') + '" title="' + (collapsedDirs.has(it.rel) ? 'Expand folder' : 'Collapse folder') + '">' + (collapsedDirs.has(it.rel) ? '▸' : '▾') + '</button>'
+      ? '<button type="button" class="fold-btn" data-fold="' + escHtml(it.rel) + '" aria-expanded="' + (collapsedDirs.has(it.rel) ? 'false' : 'true') + '" title="' + (collapsedDirs.has(it.rel) ? 'Expand folder (→)' : 'Collapse folder (←)') + '">' + (collapsedDirs.has(it.rel) ? '▸' : '▾') + '</button>'
       : '';
     rHtml.push(
-      '<tr' + trCls + ' data-item-path="' + escHtml(it.path) + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + subSpan + '</div></div></td>' +
+      '<tr' + trAttrCls + ' data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="' + (it.is_dir ? '1' : '0') + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + subSpan + '</div></div></td>' +
       '<td class="size">' + (it.is_dir ? '—' : fmtSize(it.size)) + '</td><td class="mtime">' + escHtml(it.mtime) + '</td><td class="act">' + hideBtn + dl + '</td></tr>'
     );
     cHtml.push(
@@ -2555,6 +2630,7 @@ for (const b of sortButtons) {{
     const col = b.dataset.sort;
     sortOrder = (sortBy === col && sortOrder === 'asc') ? 'desc' : 'asc';
     sortBy = col;
+    try {{ localStorage.setItem(LS_PREFIX + 'sort', JSON.stringify({{by: sortBy, order: sortOrder}})); }} catch {{}}
     refreshList(true);
   }});
 }}
@@ -2620,6 +2696,7 @@ const lbDl = document.getElementById('lb-dl');
 const lbPrev = document.getElementById('lb-prev');
 const lbNext = document.getElementById('lb-next');
 const lbClose = document.getElementById('lb-close');
+const lbCloseTop = document.getElementById('lb-close-top');
 
 const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6];
 const SLIDE_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12, 20, 30];
@@ -2645,6 +2722,9 @@ try {{
 
 function isImageActive() {{
   return !lb.hidden && !lbTrack.hidden && !lbImgCur.hidden;
+}}
+function isVideoActive() {{
+  return !lb.hidden && (!lbVid.hidden || (lbTrack.hidden && !lbMsg.hidden));
 }}
 
 function showLbToast(text) {{
@@ -2749,8 +2829,30 @@ function saveGalleryScroll() {{
     if (r.bottom > 16) {{ anchorPath = el.dataset.itemPath || ''; break; }}
   }}
   try {{
-    localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify({{path: anchorPath, y}}));
+    localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify({{path: anchorPath, selectedPath, y}}));
   }} catch {{}}
+}}
+function selectRowByPath(itemPath, scrollIntoView = false) {{
+  selectedPath = itemPath || '';
+  for (const prev of rowsBody.querySelectorAll('tr.selected')) prev.classList.remove('selected');
+  if (!selectedPath) {{ saveGalleryScroll(); return null; }}
+  const idx = activeItems.findIndex((it) => it.path === selectedPath);
+  while (idx >= rendered && rendered < activeItems.length) appendBatch();
+  let match = null;
+  for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
+    if (tr.dataset.itemPath === selectedPath) {{ match = tr; break; }}
+  }}
+  if (match) {{
+    match.classList.add('selected');
+    if (scrollIntoView) match.scrollIntoView({{block: 'nearest', behavior: 'smooth'}});
+  }}
+  saveGalleryScroll();
+  return match;
+}}
+function navigateInApp(url) {{
+  if (!url) return;
+  saveGalleryScroll();
+  location.assign(url);
 }}
 window.addEventListener('scroll', () => {{
   if (!lb.hidden) return;
@@ -2842,15 +2944,15 @@ const lbBar = document.querySelector('.lb-bar');
 function hideLbChrome() {{
   clearTimeout(chromeTimer);
   chromeTimer = null;
-  if (!lb.hidden) lb.classList.add('chrome-hidden');
+  if (!lb.hidden && !isVideoActive()) lb.classList.add('chrome-hidden');
 }}
 function showLbChrome(autoHide = true) {{
   lb.classList.remove('chrome-hidden');
   clearTimeout(chromeTimer);
   chromeTimer = null;
-  if (autoHide && !lb.hidden && !overBar && !slideMenuOpen) {{
+  if (autoHide && !lb.hidden && !overBar && !slideMenuOpen && !isVideoActive()) {{
     chromeTimer = setTimeout(() => {{
-      if (!lb.hidden && !overBar && !slideMenuOpen) lb.classList.add('chrome-hidden');
+      if (!lb.hidden && !overBar && !slideMenuOpen && !isVideoActive()) lb.classList.add('chrome-hidden');
     }}, lbMode === 'slideshow' ? 3500 : 4500);
   }}
 }}
@@ -3226,6 +3328,12 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
   if (lbKb) lbKb.hidden = item.kind !== 'image';
 
   if (item.kind === 'image') {{
+    const wasVideo = lb.classList.contains('video-active');
+    lb.classList.remove('video-active');
+    if (wasVideo) {{
+      if (isIosOrIpadOs()) hideLbChrome();
+      else showLbChrome(true);
+    }}
     const targetUrl = item.view || item.raw;
     lbTrack.hidden = false;
     const commitImage = () => {{
@@ -3249,22 +3357,27 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
       lbImgCur.hidden = true;
       lbMsg.textContent = 'Could not render image — try Raw or Download above.';
       lbMsg.hidden = false;
+      showLbChrome(false);
     }});
   }} else if (item.kind === 'video') {{
+    lb.classList.add('video-active');
     lbTrack.hidden = true;
     stopSlideTimer();
     lbMode = 'browse';
     lbVid.src = item.raw;
     lbVid.hidden = false;
     syncModeUi();
+    showLbChrome(false);
     lbVid.play().catch(() => {{}});
   }} else if (item.kind === 'legacy-video') {{
+    lb.classList.add('video-active');
     lbTrack.hidden = true;
     stopSlideTimer();
     lbMode = 'browse';
     syncModeUi();
     lbMsg.textContent = 'Preparing H.264 stream (first play transcodes on the fly)…';
     lbMsg.hidden = false;
+    showLbChrome(false);
     try {{
       const resp = await fetch(PREFIX + '_api/prepare?p=' + encodeURIComponent(item.relpath), {{cache: 'no-store'}});
       const data = await resp.json().catch(() => ({{}}));
@@ -3274,10 +3387,12 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
       lbVid.src = data.stream;
       lbVid.hidden = false;
       syncModeUi();
+      showLbChrome(false);
       lbVid.play().catch(() => {{}});
     }} catch (err) {{
       if (seq !== lbLoadSeq || lb.hidden) return;
       lbMsg.textContent = 'Could not play in browser: ' + err.message + ' — use Download above.';
+      showLbChrome(false);
     }}
   }}
 }}
@@ -3325,8 +3440,9 @@ function closeLb(fromPopState = false) {{
   zoomScale = 1;
   panX = 0;
   panY = 0;
-  lb.classList.remove('chrome-hidden', 'slideshow-active');
+  lb.classList.remove('chrome-hidden', 'slideshow-active', 'video-active');
   lb.hidden = true;
+  if (lastItem && lastItem.relpath) selectRowByPath(lastItem.relpath, false);
   lb.style.top = '';
   lb.style.left = '';
   lb.style.width = '';
@@ -3395,16 +3511,33 @@ refreshList().then(() => {{
   }}
   try {{
     const saved = JSON.parse(localStorage.getItem(SCROLL_STORAGE_KEY) || 'null');
-    if (saved && (saved.path || saved.y > 0)) restoreGalleryScroll(saved);
+    if (saved) {{
+      if (saved.selectedPath) selectedPath = saved.selectedPath;
+      if (saved.path || saved.y > 0) restoreGalleryScroll(saved);
+      if (selectedPath) selectRowByPath(selectedPath, false);
+    }}
   }} catch {{}}
 }});
 
+const _isStandalonePwa = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
 document.addEventListener('click', (event) => {{
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const a = event.target instanceof Element ? event.target.closest('a[data-media]') : null;
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const a = event.target instanceof Element ? event.target.closest('a[href]') : null;
   if (!a) return;
-  event.preventDefault();
-  openLb(a.dataset.raw);
+  if (a.dataset.media) {{
+    event.preventDefault();
+    const tr = a.closest('tr[data-item-path]');
+    if (tr) selectRowByPath(tr.dataset.itemPath, false);
+    openLb(a.dataset.raw);
+    return;
+  }}
+  if (_isStandalonePwa && a.target !== '_blank' && !a.hasAttribute('download') && !a.classList.contains('dl')) {{
+    const u = new URL(a.href, location.href);
+    if (u.origin === location.origin && !u.searchParams.has('download')) {{
+      event.preventDefault();
+      navigateInApp(u.href);
+    }}
+  }}
 }});
 
 lbPrev.addEventListener('click', (e) => {{ e.stopPropagation(); if (lbIdx > 0) showLb(lbIdx - 1); }});
@@ -3440,7 +3573,24 @@ if (lbSlideSec) {{
     if (lbMode === 'slideshow') hideLbChrome();
   }});
 }}
-lbClose.addEventListener('click', closeLb);
+function bindCloseBtn(btn) {{
+  if (!btn) return;
+  let touchClosed = false;
+  btn.addEventListener('touchend', (e) => {{
+    e.preventDefault();
+    e.stopPropagation();
+    touchClosed = true;
+    closeLb();
+    setTimeout(() => {{ touchClosed = false; }}, 400);
+  }}, {{passive: false}});
+  btn.addEventListener('click', (e) => {{
+    e.stopPropagation();
+    if (touchClosed) return;
+    closeLb();
+  }});
+}}
+bindCloseBtn(lbClose);
+bindCloseBtn(lbCloseTop);
 
 let wheelSwipeX = 0;
 let wheelSwipeReset = null;
@@ -3866,6 +4016,32 @@ if (unlockPass) unlockPass.addEventListener('keydown', (e) => {{
   if (e.key === 'Enter') {{ e.preventDefault(); doUnlock(); }}
   if (e.key === 'Escape') {{ unlockModal.hidden = true; }}
 }});
+function openRowElement(tr) {{
+  if (!tr) return false;
+  selectRowByPath(tr.dataset.itemPath || '', false);
+  const mediaLink = tr.querySelector('a[data-media]');
+  if (mediaLink) {{
+    openLb(mediaLink.dataset.raw);
+    return true;
+  }}
+  const navLink = tr.querySelector('td.name a[href]');
+  if (navLink) {{
+    navigateInApp(navLink.href);
+    return true;
+  }}
+  return false;
+}}
+function toggleFolderCollapse(rel, anchorPath = '') {{
+  if (!rel) return;
+  if (collapsedDirs.has(rel)) collapsedDirs.delete(rel);
+  else collapsedDirs.add(rel);
+  saveCollapsedDirs();
+  const anchors = anchorPath ? [anchorPath] : captureVisibleAnchors();
+  applyCollapseFilter();
+  if (anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
+  if (selectedPath) selectRowByPath(selectedPath, false);
+}}
+
 document.addEventListener('keydown', (e) => {{
   if (e.shiftKey && (e.key === 'L' || e.key === 'l') && document.activeElement !== filter && HAS_PASSCODE) {{
     e.preventDefault();
@@ -3873,10 +4049,66 @@ document.addEventListener('keydown', (e) => {{
     else openUnlockModal('unlock');
     return;
   }}
-  if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && lb.hidden && (!unlockModal || unlockModal.hidden)) {{
-    const active = document.activeElement;
+  if (!lb.hidden || (unlockModal && !unlockModal.hidden)) return;
+  const active = document.activeElement;
+  const inInput = active instanceof Element && active.matches('input,textarea,select,button');
+  const hasMod = e.metaKey || e.ctrlKey || e.altKey;
+
+  if (viewMode === 'list' && !inInput && !hasMod && !e.shiftKey) {{
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {{
+      if (!activeItems.length) return;
+      e.preventDefault();
+      const curIdx = selectedPath ? activeItems.findIndex((it) => it.path === selectedPath) : -1;
+      const nextIdx = e.key === 'ArrowDown'
+        ? (curIdx < 0 ? 0 : Math.min(activeItems.length - 1, curIdx + 1))
+        : (curIdx < 0 ? 0 : Math.max(0, curIdx - 1));
+      selectRowByPath(activeItems[nextIdx].path, true);
+      return;
+    }}
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {{
+      const curIdx = selectedPath ? activeItems.findIndex((it) => it.path === selectedPath) : -1;
+      const curItem = curIdx >= 0 ? activeItems[curIdx] : null;
+      if (e.key === 'ArrowRight') {{
+        if (!curItem) return;
+        e.preventDefault();
+        if (recursive && curItem.is_dir) {{
+          if (collapsedDirs.has(curItem.rel)) {{
+            toggleFolderCollapse(curItem.rel, curItem.path);
+          }} else if (curIdx + 1 < activeItems.length && activeItems[curIdx + 1].rel.startsWith(curItem.rel + '/')) {{
+            selectRowByPath(activeItems[curIdx + 1].path, true);
+          }} else {{
+            navigateInApp(itemHref(curItem));
+          }}
+        }} else if (curItem.is_dir) {{
+          navigateInApp(itemHref(curItem));
+        }}
+        return;
+      }}
+      if (e.key === 'ArrowLeft') {{
+        e.preventDefault();
+        if (recursive && curItem) {{
+          if (curItem.is_dir && !collapsedDirs.has(curItem.rel)) {{
+            toggleFolderCollapse(curItem.rel, curItem.path);
+            return;
+          }}
+          if (curItem.rel.includes('/')) {{
+            const parentRel = curItem.rel.slice(0, curItem.rel.lastIndexOf('/'));
+            const parentItem = activeItems.find((it) => it.is_dir && it.rel === parentRel);
+            if (parentItem) {{
+              selectRowByPath(parentItem.path, true);
+              return;
+            }}
+          }}
+        }}
+        if (PARENT_HREF) navigateInApp(PARENT_HREF);
+        return;
+      }}
+    }}
+  }}
+
+  if (e.key === 'Enter' && !hasMod && !e.shiftKey) {{
+    if (inInput) return;
     if (active instanceof Element) {{
-      if (active.matches('input,textarea,select,button')) return;
       const focusedMedia = active.closest('a[data-media]');
       if (focusedMedia) {{
         e.preventDefault();
@@ -3884,6 +4116,14 @@ document.addEventListener('keydown', (e) => {{
         return;
       }}
       if (active.closest('a[href]')) return;
+    }}
+    if (viewMode === 'list' && selectedPath) {{
+      const selTr = selectRowByPath(selectedPath, false);
+      if (selTr) {{
+        e.preventDefault();
+        openRowElement(selTr);
+        return;
+      }}
     }}
     const container = viewMode === 'grid' ? gridEl : rowsBody;
     const links = container.querySelectorAll('a[data-media]');
@@ -3906,32 +4146,31 @@ document.addEventListener('keydown', (e) => {{
     }}
   }}
 }});
-rowsBody.addEventListener('dblclick', (e) => {{
-  if (e.target instanceof Element && e.target.closest('button,a.dl')) return;
-  const tr = e.target instanceof Element ? e.target.closest('tr') : null;
-  if (!tr) return;
-  const mediaLink = tr.querySelector('a[data-media]');
-  if (mediaLink) {{
-    e.preventDefault();
-    openLb(mediaLink.dataset.raw);
-    return;
-  }}
-  const navLink = tr.querySelector('td.name a[href]');
-  if (navLink) location.href = navLink.href;
-}});
 rowsBody.addEventListener('click', async (e) => {{
   const foldBtn = e.target.closest('button.fold-btn');
   if (foldBtn) {{
     e.preventDefault();
     e.stopPropagation();
-    const rel = foldBtn.dataset.fold;
-    if (collapsedDirs.has(rel)) collapsedDirs.delete(rel);
-    else collapsedDirs.add(rel);
-    applyCollapseFilter();
+    const tr = foldBtn.closest('tr[data-item-path]');
+    if (tr) selectRowByPath(tr.dataset.itemPath, false);
+    toggleFolderCollapse(foldBtn.dataset.fold, tr ? tr.dataset.itemPath : '');
     return;
   }}
   const btn = e.target.closest('button.hide-act');
-  if (!btn) return;
+  if (!btn) {{
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (e.target instanceof Element && e.target.closest('a.dl,.rel-sub a,button')) return;
+    const tr = e.target instanceof Element ? e.target.closest('tr[data-item-path]') : null;
+    if (!tr) return;
+    // If user clicked directly on a link inside the row, let the link handler run after selecting
+    if (e.target instanceof Element && e.target.closest('a[href]')) {{
+      selectRowByPath(tr.dataset.itemPath, false);
+      return;
+    }}
+    e.preventDefault();
+    openRowElement(tr);
+    return;
+  }}
   e.preventDefault();
   e.stopPropagation();
   const relPath = btn.dataset.hidePath;
@@ -4056,6 +4295,7 @@ if (unmountBtn) {{
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{title}</title>
+<link rel="manifest" href="{html.escape(prefix)}manifest.webmanifest">
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
