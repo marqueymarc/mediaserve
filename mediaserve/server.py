@@ -33,6 +33,20 @@ from .cache import (
     is_heif_or_tiff_magic,
 )
 from .config import RootConfig, ServerConfig, default_config_path, load_config, save_config
+from .labels import (
+    LABELS_FILENAME,
+    LABELS_LOCK_FILENAME,
+    MAX_LABEL_BYTES,
+    LabelIndex,
+    LabelStore,
+    PreconditionFailedError,
+    ReadOnlyRootError,
+    compute_etag,
+    encode_labels,
+    filter_labels_for_visibility,
+    matches_search_ast,
+    parse_search_query,
+)
 from .mounts import MountProvider, create_mount_provider, inspect_path
 from .privacy import (
     UNLOCK_TTL_SECS,
@@ -49,6 +63,7 @@ _FAVICON_PNG: bytes = (_ASSETS_DIR / "favicon.png").read_bytes() if (_ASSETS_DIR
 _FAVICON_SVG: bytes = (_ASSETS_DIR / "mediaserve.svg").read_bytes() if (_ASSETS_DIR / "mediaserve.svg").is_file() else b""
 _APPLE_TOUCH_PNG: bytes = (_ASSETS_DIR / "apple-touch-icon.png").read_bytes() if (_ASSETS_DIR / "apple-touch-icon.png").is_file() else b""
 _SLIDESHOW_FX_JS: bytes = (_ASSETS_DIR / "slideshow-fx.js").read_bytes() if (_ASSETS_DIR / "slideshow-fx.js").is_file() else b""
+_LABELS_UI_JS: bytes = (_ASSETS_DIR / "labels-ui.js").read_bytes() if (_ASSETS_DIR / "labels-ui.js").is_file() else b""
 
 HIDDEN_NAMES = frozenset({
     ".DS_Store",
@@ -64,6 +79,8 @@ HIDDEN_NAMES = frozenset({
     ".PKInstallSandboxManager-SystemSoftware",
     ".mediaserve-cache",
     ".fileserve-cache",
+    LABELS_FILENAME,
+    LABELS_LOCK_FILENAME,
 })
 
 INLINE_MIME_PREFIXES = ("image/", "video/", "audio/", "text/")
@@ -165,6 +182,7 @@ class RootRuntime:
         self.config = config
         self.mount: MountProvider = create_mount_provider(config)
         self.caches: RootCacheSet = RootCacheSet(config)
+        self.labels: LabelStore = LabelStore(self.mount.mount_point)
 
     def resolve_safe_path(self, rel_path: str) -> Path | None:
         base = os.path.realpath(str(self.mount.mount_point))
@@ -495,6 +513,9 @@ class MediaServeHandler(BaseHTTPRequestHandler):
         return self.server.unlock.verify_token(rt.config.slug, morsel.value, h)
 
     def _is_path_blocked(self, rt: RootRuntime, rel_path: str) -> bool:
+        parts = [p for p in unquote(rel_path).replace("\\", "/").split("/") if p]
+        if any(p in (LABELS_FILENAME, LABELS_LOCK_FILENAME) for p in parts):
+            return True
         if not rt.config.hidden_paths:
             return False
         if self._is_hidden_unlocked(rt):
@@ -851,7 +872,118 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"status": "ok", "hidden_paths": rc.hidden_paths})
             return
 
+        if sub_path == "/_api/labels/toggle":
+            if not rt.mount.is_available():
+                self._send_json(503, {"error": "Volume unmounted."})
+                return
+            data = self._read_json_body()
+            if not data or not data.get("path"):
+                self._send_json(400, {"error": "Path is required."})
+                return
+            item_path = str(data.get("path") or "")
+            if self._is_path_blocked(rt, item_path):
+                self._send_json(404, {"error": "Not found."})
+                return
+            label_id = data.get("label_id")
+            assigned = data.get("assigned")
+            create_name = data.get("create_name")
+            try:
+                _, updated_data, etag, target_id = rt.labels.toggle_item(
+                    item_path=item_path,
+                    label_id=str(label_id) if label_id is not None else None,
+                    assigned=bool(assigned) if assigned is not None else None,
+                    create_name=str(create_name) if create_name is not None else None,
+                )
+            except ReadOnlyRootError as exc:
+                self._send_json(403, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(503, {"error": f"Could not save labels: {exc}"})
+                return
+            unlocked = self._is_hidden_unlocked(rt)
+            vis = filter_labels_for_visibility(updated_data, rt.config.hidden_paths, unlocked, is_path_hidden)
+            self._send_json(
+                200,
+                {"status": "ok", "label_id": target_id, "labels": vis["labels"], "version": vis["version"]},
+                extra_headers=[("ETag", etag), ("X-Labels-Writable", "1" if rt.labels.is_writable() else "0")],
+            )
+            return
+
         self._send_json(404, {"error": "Not found."})
+
+    def do_PUT(self) -> None:
+        parsed = urlsplit(self.path)
+        app_prefix, raw_path = self._strip_app_prefix(parsed.path)
+        rt, sub_path, _ = self._detect_root_and_subpath(raw_path, app_prefix)
+        if rt is None or sub_path != "/_api/labels":
+            self._send_json(404, {"error": "Not found."})
+            return
+        if not self._check_root_acl(rt):
+            self._send_json(403, {"error": "Forbidden."})
+            return
+        if not rt.mount.is_available():
+            self._send_json(503, {"error": "Volume unmounted."})
+            return
+        if_match = (self.headers.get("If-Match") or "").strip()
+        if not if_match:
+            self._send_json(400, {"error": "Missing If-Match header."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "Invalid Content-Length."})
+            return
+        if length <= 0 or length > MAX_LABEL_BYTES:
+            self._send_json(400, {"error": "Invalid labels payload size."})
+            return
+        raw_body = self.rfile.read(length)
+        unlocked = self._is_hidden_unlocked(rt)
+        # If root is passcode-locked, preserve hidden-path assignments from current disk state
+        # so a locked client renaming/editing visible labels never drops hidden items.
+        if not unlocked and rt.config.hidden_paths:
+            try:
+                _, cur_disk, _ = rt.labels.get()
+                incoming = json.loads(raw_body.decode("utf-8"))
+                if isinstance(incoming, dict) and isinstance(incoming.get("labels"), list):
+                    hidden_by_id: dict[str, list[str]] = {}
+                    for cur_lbl in cur_disk.get("labels", []):
+                        h_items = [p for p in cur_lbl.get("items", []) if is_path_hidden(p.lstrip("/"), rt.config.hidden_paths)]
+                        if h_items:
+                            hidden_by_id[cur_lbl["id"]] = h_items
+                    for inc_lbl in incoming["labels"]:
+                        if isinstance(inc_lbl, dict) and isinstance(inc_lbl.get("items"), list):
+                            extra = hidden_by_id.get(inc_lbl.get("id", ""), [])
+                            if extra:
+                                existing_set = set(inc_lbl["items"])
+                                for hp in extra:
+                                    if hp not in existing_set:
+                                        inc_lbl["items"].append(hp)
+                    raw_body = encode_labels(incoming)
+            except Exception:
+                pass
+        try:
+            _, updated_data, new_etag = rt.labels.put(raw_body, if_match)
+        except PreconditionFailedError as exc:
+            self._send_json(412, {"error": str(exc)})
+            return
+        except ReadOnlyRootError as exc:
+            self._send_json(403, {"error": str(exc)})
+            return
+        except (ValueError, UnicodeDecodeError) as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except OSError as exc:
+            self._send_json(503, {"error": f"Could not save labels: {exc}"})
+            return
+        vis = filter_labels_for_visibility(updated_data, rt.config.hidden_paths, unlocked, is_path_hidden)
+        self._send_json(
+            200,
+            vis,
+            extra_headers=[("ETag", new_etag), ("X-Labels-Writable", "1" if rt.labels.is_writable() else "0")],
+        )
 
     def do_DELETE(self) -> None:
         parsed = urlsplit(self.path)
@@ -1185,6 +1317,9 @@ if (_isStandalonePwa) {{
         if raw_path == "/slideshow-fx.js" and _SLIDESHOW_FX_JS:
             self._send_bytes(200, "text/javascript; charset=utf-8", _SLIDESHOW_FX_JS, head_only=head_only, cache_control="no-cache")
             return
+        if raw_path == "/labels-ui.js" and _LABELS_UI_JS:
+            self._send_bytes(200, "text/javascript; charset=utf-8", _LABELS_UI_JS, head_only=head_only, cache_control="no-cache")
+            return
         if raw_path == "/_health":
             self._send_json(
                 200,
@@ -1290,6 +1425,9 @@ if (_isStandalonePwa) {{
         if sub_path == "/slideshow-fx.js" and _SLIDESHOW_FX_JS:
             self._send_bytes(200, "text/javascript; charset=utf-8", _SLIDESHOW_FX_JS, head_only=head_only, cache_control="no-cache")
             return
+        if sub_path == "/labels-ui.js" and _LABELS_UI_JS:
+            self._send_bytes(200, "text/javascript; charset=utf-8", _LABELS_UI_JS, head_only=head_only, cache_control="no-cache")
+            return
         if sub_path == "/_api/health":
             st = rt.mount.status()
             code = 200 if st["mounted"] else 503
@@ -1390,6 +1528,27 @@ if (_isStandalonePwa) {{
             self._send_json(200, {"status": "ok", "stream": prefix + "_stream?p=" + quote(rel_p, safe="/")}, head_only=head_only)
             return
 
+        if sub_path == "/_api/labels":
+            _, data, etag = rt.labels.get()
+            unlocked = self._is_hidden_unlocked(rt)
+            if (self.headers.get("If-None-Match") or "").strip() == etag:
+                self.send_response(304)
+                self._send_headers_common()
+                self.send_header("ETag", etag)
+                self.send_header("X-Labels-Writable", "1" if rt.labels.is_writable() else "0")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            vis = filter_labels_for_visibility(data, rt.config.hidden_paths, unlocked, is_path_hidden)
+            self._send_json(
+                200,
+                vis,
+                head_only=head_only,
+                extra_headers=[("ETag", etag), ("X-Labels-Writable", "1" if rt.labels.is_writable() else "0")],
+            )
+            return
+
         if sub_path == "/_api/search":
             self._handle_search(rt, qs, head_only)
             return
@@ -1473,17 +1632,13 @@ if (_isStandalonePwa) {{
 
     def _handle_search(self, rt: RootRuntime, qs: dict[str, list[str]], head_only: bool) -> None:
         rel_dir = qs.get("dir", ["/"])[0]
-        q_raw = (qs.get("q", [""])[0] or "").strip().lower()
+        q_raw = (qs.get("q", [""])[0] or "").strip()
         hidden_only = qs.get("hidden_only", [""])[0] == "1"
-        exclude_hidden = False
-        terms = []
-        for tok in q_raw.split():
-            if tok == "is:hidden":
-                hidden_only = True
-            elif tok in ("-is:hidden", "is:visible"):
-                exclude_hidden = True
-            elif tok:
-                terms.append(tok)
+        req_labels = [x.strip() for x in qs.get("label", []) if x.strip()]
+        label_mode = (qs.get("label_mode", ["all"])[0] or "all").strip().lower()
+        if label_mode not in ("all", "any"):
+            label_mode = "all"
+        q_ast = parse_search_query(q_raw)
         type_param = (qs.get("type", ["all"])[0] or "all").strip().lower()
         type_tokens = {t.strip() for t in type_param.split(",") if t.strip()}
         all_types = (not type_tokens) or ("all" in type_tokens)
@@ -1500,6 +1655,9 @@ if (_isStandalonePwa) {{
         if hidden_only and not unlocked:
             self._send_json(200, {"dir": rel_dir, "results": [], "truncated": False}, head_only=head_only)
             return
+        _, raw_label_data, _ = rt.labels.get()
+        vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
+        label_index = LabelIndex(vis_label_data)
         hidden_paths = rt.config.hidden_paths
         hide_empty_dirs = self.server.config.hide_empty_media_dirs
         root_real = os.path.realpath(str(rt.mount.mount_point))
@@ -1557,13 +1715,7 @@ if (_isStandalonePwa) {{
                     continue
                 if hidden_only and not item_hidden:
                     continue
-                if exclude_hidden and item_hidden:
-                    continue
                 rel_from_base = os.path.relpath(str(full), str(base_dir)).replace(os.sep, "/")
-                if terms:
-                    hay = rel_from_base.lower()
-                    if not all(t in hay for t in terms):
-                        continue
                 ext = "" if is_dir_hint else full.suffix.lower()
                 kind = "dir" if is_dir_hint else (
                     "image" if ext in VIEWABLE_IMAGE_EXTS else (
@@ -1583,6 +1735,27 @@ if (_isStandalonePwa) {{
                         continue
                     if kind == "file":
                         continue
+                rel_from_root = "/" + rel_from_root_clean
+                direct_lbls, inherited_lbls = label_index.effective_for_path(rel_from_root)
+                eff_lbl_set = set(direct_lbls) | set(inherited_lbls)
+                if req_labels:
+                    if label_mode == "any":
+                        if not any(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
+                            continue
+                    else:
+                        if not all(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
+                            continue
+                if q_ast is not None:
+                    probe_item = {
+                        "name": name,
+                        "rel": rel_from_base,
+                        "path": rel_from_root,
+                        "is_dir": is_dir_hint,
+                        "kind": kind,
+                        "is_hidden": item_hidden,
+                    }
+                    if not matches_search_ast(q_ast, probe_item, eff_lbl_set, label_index, unlocked):
+                        continue
                 try:
                     st_f = full.stat()
                 except OSError:
@@ -1590,7 +1763,6 @@ if (_isStandalonePwa) {{
                 is_dir = stat.S_ISDIR(st_f.st_mode)
                 if not is_dir and not stat.S_ISREG(st_f.st_mode):
                     continue
-                rel_from_root = "/" + rel_from_root_clean
                 results.append({
                     "name": name,
                     "rel": rel_from_base,
@@ -1604,6 +1776,8 @@ if (_isStandalonePwa) {{
                     "has_thumb": rt.config.thumbs_enabled and (not is_dir) and (ext in ALL_THUMB_EXTS),
                     "needs_view": (not is_dir) and (ext in CONVERT_IMAGE_EXTS),
                     "is_hidden": item_hidden,
+                    "labels": direct_lbls,
+                    "inherited_labels": inherited_lbls,
                     "icon": icon_for(name, is_dir),
                     "_real": os.path.realpath(str(full)) if is_dir else "",
                 })
@@ -1809,6 +1983,10 @@ if (_isStandalonePwa) {{
                 "icon": icon_for(name, is_dir),
             })
 
+        _, raw_label_data, labels_etag = rt.labels.get()
+        vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
+        labels_writable = rt.labels.is_writable()
+        initial_labels_json = json.dumps(vis_label_data, ensure_ascii=False).replace("</", "<\\/")
         initial_json = json.dumps(initial_items, ensure_ascii=False).replace("</", "<\\/")
         hidden_toggle_href = "?all=0" if show_hidden else "?all=1"
         hidden_toggle_label = "Hide dotfiles" if show_hidden else "Show dotfiles"
@@ -1963,6 +2141,24 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb-acts select{{padding:.28rem .42rem;background-color:#262320}}
 .lb-acts a:hover,.lb-acts button:hover,.lb-acts select:hover{{background:#ffffff26;border-color:#fff}}
 .lb-acts button[aria-pressed="true"]{{background:var(--accent);border-color:var(--accent);color:#fff}}
+.lb-pills{{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.25rem;max-width:100%}}
+.lb-pills:empty{{display:none}}
+.lb-pill{{font:inherit;font-size:.74rem;line-height:1.2;color:#f5efe6;background:#ffffff1c;border:1px solid #ffffff38;border-radius:999px;padding:.1rem .48rem;cursor:pointer}}
+.lb-pill.inherited{{border-style:dashed;opacity:.8}}
+.lb-pill:hover{{border-color:#fff;background:#ffffff30}}
+.lb-lbl-pop{{position:absolute;right:max(1rem,env(safe-area-inset-right));bottom:max(4.4rem,calc(env(safe-area-inset-bottom) + 3.9rem));z-index:6;width:min(calc(100% - 2rem),20rem);max-height:58vh;overflow:auto;background:#1e1b18f2;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#f5efe6;border:1px solid #ffffff33;border-radius:8px;padding:.75rem .9rem;box-shadow:0 12px 32px rgba(0,0,0,.55)}}
+.lb-lbl-pop[hidden]{{display:none}}
+.lb-lbl-pop-hdr{{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.45rem;font-size:.88rem;font-weight:600}}
+.lb-lbl-pop-hdr button{{color:#f5efe6;background:#ffffff18;border:1px solid #ffffff2e;border-radius:4px;padding:.16rem .5rem;font:inherit;font-size:.8rem;cursor:pointer}}
+.lb-lbl-pop-form{{display:flex;gap:.4rem;margin-bottom:.45rem}}
+.lb-lbl-pop-form input{{flex:1;min-width:0;color:#f5efe6;background:#0d0c0bcc;border:1px solid #ffffff33;border-radius:4px;padding:.3rem .5rem;font:inherit;font-size:.85rem}}
+.lb-lbl-pop-form button{{color:#f5efe6;background:#ffffff1c;border:1px solid #ffffff33;border-radius:4px;padding:.3rem .62rem;font:inherit;font-size:.84rem;cursor:pointer}}
+.lb-lbl-pop-opts{{display:grid;gap:.15rem}}
+.lb-lbl-pop-opts label{{display:flex;align-items:center;gap:.5rem;padding:.32rem .2rem;border-bottom:1px solid #ffffff14;cursor:pointer;font-size:.88rem}}
+.lb-lbl-pop-opts label:last-child{{border-bottom:0}}
+.lb-lbl-pop-opts input[type="checkbox"]{{width:1.15rem;height:1.15rem;accent-color:var(--accent);margin:0}}
+.lb-lbl-pop-inh{{margin-left:auto;font-size:.72rem;color:#c8bfb3;font-style:italic}}
+.lb-lbl-pop-st{{font-size:.78rem;color:#c8bfb3;min-height:1em;margin-bottom:.25rem}}
 .lb-slide-grp{{display:inline-flex;align-items:stretch}}
 .lb-slide-grp[hidden]{{display:none}}
 .lb-slide-grp #lb-slide{{border-top-right-radius:0;border-bottom-right-radius:0}}
@@ -1989,7 +2185,43 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb-nav:disabled{{opacity:.25;cursor:default}}
 .lb-prev{{left:.65rem}}
 .lb-next{{right:.65rem}}
-@media(max-width:640px){{main{{padding:.85rem .7rem 2.5rem}}th.mtime,td.mtime,th.size,td.size{{display:none}}th,td{{padding:.48rem .45rem}}td.act,th.act{{width:3.8rem}}.lb-nav{{width:2.4rem;height:3.2rem;font-size:1.6rem}}}}
+.lbl-sel{{font:inherit;font-size:.84rem;color:var(--ink);background:var(--field);border:1px solid var(--border);border-radius:4px;padding:.28rem .5rem;cursor:pointer}}
+.active-lbl-chips{{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin-top:.45rem}}
+.active-lbl-chips[hidden]{{display:none}}
+.active-lbl-chip,.lbl-mode-btn{{font:inherit;font-size:.8rem;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:999px;padding:.16rem .6rem;cursor:pointer}}
+.active-lbl-chip:hover,.lbl-mode-btn:hover{{border-color:var(--accent);color:var(--accent)}}
+.search-tips{{margin-top:.3rem;font-size:.8rem;color:var(--muted)}}
+.search-tips summary{{cursor:pointer;display:inline-block;color:var(--accent);user-select:none}}
+.search-tips-grid{{display:flex;flex-wrap:wrap;gap:.35rem .5rem;margin-top:.35rem;align-items:center}}
+.search-tip-chip{{font:12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:4px;padding:.18rem .48rem;cursor:pointer}}
+.search-tip-chip:hover{{border-color:var(--accent);color:var(--accent)}}
+.item-labels{{display:inline-flex;flex-wrap:wrap;gap:.25rem;margin-left:.45rem;vertical-align:middle}}
+.card .item-labels{{margin-left:0;margin-top:.15rem}}
+.lbl-pill{{font:inherit;font-size:.7rem;line-height:1.25;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:999px;padding:.05rem .42rem;cursor:pointer;text-decoration:none}}
+.lbl-pill:hover{{border-color:var(--accent);color:var(--accent)}}
+.lbl-pill.fav{{border-color:var(--accent);color:var(--accent)}}
+.lbl-pill.inherited{{border-style:dashed;opacity:.78}}
+button.fav-act,button.lbl-act{{text-decoration:none;color:var(--muted);padding:.18rem .32rem;border-radius:4px;background:none;border:0;cursor:pointer;font:inherit;font-size:.95rem;line-height:1}}
+button.fav-act[aria-pressed="true"]{{color:var(--accent)}}
+button.fav-act:hover,button.lbl-act:hover{{color:var(--accent);background:var(--hover)}}
+td.act,th.act{{width:7.2rem}}
+.card-fav-badge{{position:absolute;top:5px;right:5px;z-index:2;background:rgba(18,16,14,.76);color:#ffd86b;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:.05rem .36rem;font-size:.76rem;line-height:1.2;pointer-events:none}}
+dialog.lbl-dlg{{width:min(100% - 1.5rem,30rem);max-height:80vh;overflow:auto;background:var(--field);color:var(--ink);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:6px;padding:1.1rem 1.25rem}}
+dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
+.lbl-dlg-hdr{{display:flex;justify-content:space-between;align-items:center;gap:.75rem;margin-bottom:.75rem}}
+.lbl-dlg-hdr h2{{margin:0;font-size:1.05rem;word-break:break-word}}
+.lbl-dlg-form{{display:flex;gap:.5rem;margin:.5rem 0 .65rem}}
+.lbl-dlg-form input{{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--border);border-radius:4px;padding:.36rem .58rem}}
+.lbl-dlg-status{{font-size:.82rem;color:var(--muted);min-height:1.1em;margin:.2rem 0 .45rem}}
+.lbl-opt-row{{display:flex;align-items:center;gap:.55rem;padding:.38rem .25rem;border-bottom:1px solid var(--line);cursor:pointer}}
+.lbl-opt-row:last-child{{border-bottom:0}}
+.lbl-opt-row input[type="checkbox"]{{width:1.15rem;height:1.15rem;accent-color:var(--accent);margin:0}}
+.lbl-inh-note{{margin-left:auto;font-size:.74rem;color:var(--muted);font-style:italic}}
+.mgr-lbl-row{{display:flex;align-items:center;gap:.45rem;padding:.35rem 0;border-bottom:1px solid var(--line);flex-wrap:wrap}}
+.mgr-lbl-row input{{flex:1 1 8rem;min-width:0;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--border);border-radius:4px;padding:.28rem .5rem}}
+.mgr-lbl-cnt{{font-size:.8rem;color:var(--muted);white-space:nowrap}}
+.lbl-backup-row{{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.9rem;padding-top:.75rem;border-top:1px solid var(--line);align-items:center}}
+@media(max-width:640px){{main{{padding:.85rem .7rem 2.5rem}}th.mtime,td.mtime,th.size,td.size{{display:none}}th,td{{padding:.48rem .45rem}}td.act,th.act{{width:6.2rem}}.lb-nav{{width:2.4rem;height:3.2rem;font-size:1.6rem}}}}
 </style>
 <script>(function(){{try{{var t=localStorage.getItem('ms.theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
 <main>
@@ -1997,7 +2229,7 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 <header>
 <nav class="crumbs" aria-label="Breadcrumb">{" <span class='sep'>/</span> ".join(crumbs)}</nav>
 <div class="controls">
-<input id="filter" type="search" placeholder="Filter filenames…" autocomplete="off" aria-label="Filter filenames">
+<input id="filter" type="search" placeholder="Search files &amp; labels… (e.g. label:fav ext:mp4)" title='Supports: "exact phrase", OR, NOT, -exclude, (grouping), label:, ext:, type:, path:, is:hidden, is:labeled, is:fav' autocomplete="off" aria-label="Search files and labels">
 <button id="rec-btn" class="btn" type="button" aria-pressed="false" title="Include all subfolders (persists across folders)">Recursive</button>
 <div class="vtoggle" role="group" aria-label="View mode">
 <button id="v-list" type="button" aria-pressed="true">List</button>
@@ -2019,6 +2251,9 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 <button type="button" data-type="folders" aria-pressed="false">Folders</button>
 </div>
 {hidden_only_btn_html}
+<button id="fav-only-btn" class="btn" type="button" aria-pressed="false" title="Show Favorites">☆ Favorites</button>
+<select id="label-filter-sel" class="lbl-sel" aria-label="Filter by label"><option value="">🏷 Filter label…</option></select>
+<button id="open-label-mgr" class="btn" type="button" title="Create, rename, delete, or backup labels">🏷 Manage</button>
 <div id="thumb-ctrl" class="thumb-ctrl" role="group" aria-label="Thumbnail size">
 <button id="thumb-dec" type="button" title="Smaller thumbnails" aria-label="Smaller thumbnails">−</button>
 <input id="thumb-range" type="range" min="110" max="420" step="10" value="170" aria-label="Thumbnail size">
@@ -2028,6 +2263,20 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 </div>
 <div class="meta"><span id="summary">Loading…</span> <output id="unmount-status" role="status" aria-live="polite"></output></div>
 </div>
+<div id="active-label-chips" class="active-lbl-chips" aria-label="Active label filters" hidden></div>
+<details class="search-tips">
+<summary>Search tips</summary>
+<div class="search-tips-grid">
+<span>Click to insert:</span>
+<button type="button" class="search-tip-chip" data-example="label:favorites">label:favorites</button>
+<button type="button" class="search-tip-chip" data-example="ext:mp4">ext:mp4</button>
+<button type="button" class="search-tip-chip" data-example="beach OR sunset">beach OR sunset</button>
+<button type="button" class="search-tip-chip" data-example="trip -draft">trip -draft</button>
+<button type="button" class="search-tip-chip" data-example="is:labeled">is:labeled</button>
+<button type="button" class="search-tip-chip" data-example="is:unlabeled">is:unlabeled</button>
+<button type="button" class="search-tip-chip" data-example='(jpg OR png) -label:archive'>(jpg OR png) -label:archive</button>
+</div>
+</details>
 </div>
 <table id="list-view">
 <thead><tr>
@@ -2053,10 +2302,33 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 </div>
 </div>
 </div>
+<dialog id="item-labels-dlg" class="lbl-dlg" aria-labelledby="item-labels-title">
+<div class="lbl-dlg-hdr"><h2 id="item-labels-title">Labels</h2><button type="button" class="btn" data-close-lbl-dlg>Done</button></div>
+<form id="item-new-label-form" class="lbl-dlg-form">
+<input id="item-new-label-name" type="text" maxlength="60" placeholder="New label name…" aria-label="New label name" required>
+<button type="submit" class="btn">Add</button>
+</form>
+<div id="item-labels-status" class="lbl-dlg-status" role="status" aria-live="polite"></div>
+<div id="item-labels-options"></div>
+</dialog>
+<dialog id="manage-labels-dlg" class="lbl-dlg" aria-labelledby="manage-labels-title">
+<div class="lbl-dlg-hdr"><h2 id="manage-labels-title">Manage Root Labels</h2><button type="button" class="btn" data-close-lbl-dlg>Done</button></div>
+<form id="mgr-new-label-form" class="lbl-dlg-form">
+<input id="mgr-new-label-name" type="text" maxlength="60" placeholder="New label name…" aria-label="New label name" required>
+<button type="submit" class="btn">Create</button>
+</form>
+<div id="mgr-labels-status" class="lbl-dlg-status" role="status" aria-live="polite"></div>
+<div id="mgr-labels-list"></div>
+<div class="lbl-backup-row">
+<button id="mgr-export-labels" type="button" class="btn">⬇ Export Backup (.json)</button>
+<label class="btn" style="display:inline-flex;align-items:center;gap:.35rem;cursor:pointer">⬆ Import Backup<input id="mgr-import-labels" type="file" accept="application/json,.json" hidden></label>
+</div>
+</dialog>
 <div id="lb" class="lb" role="dialog" aria-modal="true" aria-label="Media viewer" hidden>
 <button id="lb-close-top" class="lb-close-top" type="button" aria-label="Close">✕</button>
 <div class="lb-bar">
 <span id="lb-title" class="lb-title"></span>
+<span id="lb-pills" class="lb-pills"></span>
 <span id="lb-count" class="lb-count"></span>
 <div class="lb-acts">
 <button id="lb-zout" type="button" title="Zoom out (-)">−</button>
@@ -2078,6 +2350,8 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 </select>
 </span>
 <button id="lb-kb" type="button" aria-pressed="false" title="Ken Burns motion (K)">KB</button>
+<button id="lb-fav" type="button" aria-pressed="false" title="Toggle Favorite (S)">☆</button>
+<button id="lb-lbl" type="button" title="Edit labels (L)">🏷</button>
 <button id="lb-fs" type="button" aria-pressed="false" title="Fullscreen (F)">⛶</button>
 <button id="lb-share" type="button" title="Share MediaServe link">⤴ Share</button>
 <a id="lb-raw" target="_blank" rel="noopener">↗ Raw</a>
@@ -2095,13 +2369,26 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 <video id="lb-vid" controls playsinline hidden></video>
 <p id="lb-msg" class="lb-msg" hidden></p>
 <div id="lb-toast" class="lb-toast" role="status" aria-live="polite"></div>
+<div id="lb-lbl-pop" class="lb-lbl-pop" role="dialog" aria-label="Edit item labels" hidden>
+<div class="lb-lbl-pop-hdr"><span>Labels</span><button id="lb-lbl-pop-close" type="button">Done</button></div>
+<form id="lb-lbl-pop-form" class="lb-lbl-pop-form">
+<input id="lb-lbl-pop-input" type="text" maxlength="60" placeholder="New label…" aria-label="New label name" required>
+<button type="submit">Add</button>
+</form>
+<div id="lb-lbl-pop-st" class="lb-lbl-pop-st" role="status" aria-live="polite"></div>
+<div id="lb-lbl-pop-opts" class="lb-lbl-pop-opts"></div>
+</div>
 <button id="lb-next" class="lb-nav lb-next" type="button" aria-label="Next">›</button>
 </div>
 </div>
 <script src="{html.escape(prefix)}slideshow-fx.js"></script>
+<script src="{html.escape(prefix)}labels-ui.js"></script>
 <script>
 'use strict';
 const INITIAL_ITEMS = {initial_json};
+const INITIAL_LABELS = {initial_labels_json};
+const LABELS_ETAG = {json.dumps(labels_etag)};
+const LABELS_WRITABLE = {json.dumps(labels_writable)};
 const CUR_DIR = {json.dumps("/" + decoded_rel if decoded_rel else "/")};
 const PARENT_HREF = {json.dumps(parent_href)};
 const SHOW_HIDDEN = {json.dumps(show_hidden)};
@@ -2386,13 +2673,17 @@ function appendBatch() {{
     const foldBtn = (recursive && it.is_dir)
       ? '<button type="button" class="fold-btn" data-fold="' + escHtml(it.rel) + '" aria-expanded="' + (collapsedDirs.has(it.rel) ? 'false' : 'true') + '" title="' + (collapsedDirs.has(it.rel) ? 'Expand folder (→)' : 'Collapse folder (←)') + '">' + (collapsedDirs.has(it.rel) ? '▸' : '▾') + '</button>'
       : '';
+    const lblPills = labelMgr ? labelMgr.renderPillsHtml(it.path) : '';
+    const lblActs = labelMgr ? labelMgr.renderRowButtonsHtml(it.path, it.name) : '';
+    const cardFav = (labelMgr && labelMgr.isFavorited(it.path)) ? '<span class="card-fav-badge" aria-hidden="true">★</span>' : '';
+    const cardMediaWithFav = cardFav ? cardMedia.replace('</div>', cardFav + '</div>') : cardMedia;
     rHtml.push(
-      '<tr' + trAttrCls + ' data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="' + (it.is_dir ? '1' : '0') + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + subSpan + '</div></div></td>' +
-      '<td class="size">' + (it.is_dir ? '—' : fmtSize(it.size)) + '</td><td class="mtime">' + escHtml(it.mtime) + '</td><td class="act">' + hideBtn + dl + '</td></tr>'
+      '<tr' + trAttrCls + ' data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="' + (it.is_dir ? '1' : '0') + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + lblPills + subSpan + '</div></div></td>' +
+      '<td class="size">' + (it.is_dir ? '—' : fmtSize(it.size)) + '</td><td class="mtime">' + escHtml(it.mtime) + '</td><td class="act">' + lblActs + hideBtn + dl + '</td></tr>'
     );
     cHtml.push(
       '<a class="' + cardCls + '" data-item-path="' + escHtml(it.path) + '" data-name="' + escHtml(it.rel.toLowerCase()) + '" href="' + escHtml(href) + '"' + mAttr + ' title="' + escHtml(it.rel) + '">' +
-      cardMedia + '<span class="ctitle">' + escHtml(recursive ? it.rel : it.name) + (it.is_dir ? '/' : '') + hidBadge + '</span></a>'
+      cardMediaWithFav + '<span class="ctitle">' + escHtml(recursive ? it.rel : it.name) + (it.is_dir ? '/' : '') + hidBadge + '</span>' + lblPills + '</a>'
     );
   }}
   rowsBody.insertAdjacentHTML('beforeend', rHtml.join(''));
@@ -2517,20 +2808,22 @@ async function refreshList(preserveAnchor = false) {{
   const anchors = preserveAnchor ? captureVisibleAnchors() : null;
   syncToolbar();
   const q = filter.value.trim();
-  const parsed = parseFilterQuery(q);
-  const terms = parsed.terms;
-  const wantHiddenOnly = hiddenOnly || parsed.hiddenOnly;
-  const wantExcludeHidden = parsed.excludeHidden;
+  const qAst = labelMgr ? labelMgr.parseSearchQuery(q) : null;
+  const wantHiddenOnly = hiddenOnly;
+  const activeLbls = labelMgr ? labelMgr.getActiveLabels() : [];
+  const lblMode = labelMgr ? labelMgr.getLabelMode() : 'all';
   if (!recursive) {{
     if (recAbort) recAbort.abort();
     isTruncated = false;
     const filtered = INITIAL_ITEMS.filter((it) => {{
       if (!matchesType(it)) return false;
       if (wantHiddenOnly && (!UNLOCKED || !it.is_hidden)) return false;
-      if (wantExcludeHidden && it.is_hidden) return false;
-      if (terms.length) {{
+      if (labelMgr && !labelMgr.matchesActiveLabelFilter(it.path)) return false;
+      if (qAst && labelMgr) {{
+        if (!labelMgr.matchesSearchAst(qAst, it)) return false;
+      }} else if (q) {{
         const hay = it.rel.toLowerCase();
-        if (!terms.every((t) => hay.includes(t))) return false;
+        if (!q.toLowerCase().split(/\\s+/).filter(Boolean).every((t) => hay.includes(t))) return false;
       }}
       return true;
     }});
@@ -2544,13 +2837,17 @@ async function refreshList(preserveAnchor = false) {{
   recAbort = new AbortController();
   summaryEl.textContent = 'Scanning subfolders…';
   try {{
-    const url = PREFIX + '_api/search?dir=' + encodeURIComponent(CUR_DIR) +
+    let url = PREFIX + '_api/search?dir=' + encodeURIComponent(CUR_DIR) +
       '&q=' + encodeURIComponent(q) +
       '&type=' + encodeURIComponent(typeQueryParam()) +
       '&sort=' + encodeURIComponent(sortBy) +
       '&order=' + encodeURIComponent(sortOrder) +
       (wantHiddenOnly ? '&hidden_only=1' : '') +
       (SHOW_HIDDEN ? '&all=1' : '');
+    if (activeLbls.length) {{
+      for (const lid of activeLbls) url += '&label=' + encodeURIComponent(lid);
+      url += '&label_mode=' + encodeURIComponent(lblMode);
+    }}
     const resp = await fetch(url, {{signal: recAbort.signal, cache: 'no-store'}});
     const data = await resp.json();
     isTruncated = Boolean(data.truncated);
@@ -2636,8 +2933,55 @@ for (const b of sortButtons) {{
 }}
 filter.addEventListener('input', () => {{
   clearTimeout(filterTimer);
-  filterTimer = setTimeout(() => refreshList(true), recursive ? 240 : 60);
+  filterTimer = setTimeout(() => {{
+    syncFilterUrlParams();
+    refreshList(true);
+  }}, recursive ? 240 : 60);
 }});
+for (const tipBtn of document.querySelectorAll('.search-tip-chip[data-example]')) {{
+  tipBtn.addEventListener('click', () => {{
+    const ex = tipBtn.dataset.example || '';
+    const cur = filter.value.trim();
+    filter.value = cur ? (cur + ' ' + ex) : ex;
+    filter.focus();
+    syncFilterUrlParams();
+    refreshList(true);
+  }});
+}}
+
+function syncFilterUrlParams() {{
+  if (!lb.hidden) return;
+  try {{
+    const u = new URL(location.href);
+    const qVal = filter.value.trim();
+    if (qVal) u.searchParams.set('q', qVal);
+    else u.searchParams.delete('q');
+    u.searchParams.delete('label');
+    u.searchParams.delete('label_mode');
+    if (labelMgr) {{
+      const active = labelMgr.getActiveLabels();
+      for (const lid of active) u.searchParams.append('label', lid);
+      if (active.length >= 2 && labelMgr.getLabelMode() === 'any') u.searchParams.set('label_mode', 'any');
+    }}
+    history.replaceState(null, '', u.toString());
+  }} catch {{}}
+}}
+
+let labelMgr = null;
+if (typeof window.createMediaServeLabels === 'function') {{
+  labelMgr = window.createMediaServeLabels({{
+    prefix: PREFIX,
+    initialData: INITIAL_LABELS,
+    initialEtag: LABELS_ETAG,
+    writable: LABELS_WRITABLE,
+    unlocked: UNLOCKED,
+    onChange: () => {{
+      if (typeof syncLbLabelsUi === 'function') syncLbLabelsUi();
+      syncFilterUrlParams();
+      refreshList(true);
+    }},
+  }});
+}}
 
 // Sticky auto-hiding gallery header (headroom pattern)
 let lastGalleryScrollY = window.scrollY;
@@ -2668,6 +3012,12 @@ const INITIAL_URL_PARAMS = new URLSearchParams(location.search);
 const INITIAL_VIEW_PARAM = INITIAL_URL_PARAMS.get('view') || '';
 if (INITIAL_URL_PARAMS.get('rec') === '1' || INITIAL_VIEW_PARAM.includes('/')) {{
   recursive = true;
+}}
+if (INITIAL_URL_PARAMS.get('q')) {{
+  filter.value = INITIAL_URL_PARAMS.get('q');
+}}
+if (labelMgr && INITIAL_URL_PARAMS.getAll('label').length) {{
+  labelMgr.setActiveLabels(INITIAL_URL_PARAMS.getAll('label'), INITIAL_URL_PARAMS.get('label_mode') || 'all', false);
 }}
 const SCROLL_STORAGE_KEY = LS_PREFIX + 'scroll:' + CUR_DIR;
 let initialRestoreDone = false;
@@ -2940,19 +3290,149 @@ function stepZoom(dir) {{
 let chromeTimer = null;
 let overBar = false;
 let slideMenuOpen = false;
+let lbLabelMenuOpen = false;
 const lbBar = document.querySelector('.lb-bar');
+const lbFav = document.getElementById('lb-fav');
+const lbLbl = document.getElementById('lb-lbl');
+const lbPills = document.getElementById('lb-pills');
+const lbLblPop = document.getElementById('lb-lbl-pop');
+const lbLblPopClose = document.getElementById('lb-lbl-pop-close');
+const lbLblPopForm = document.getElementById('lb-lbl-pop-form');
+const lbLblPopInput = document.getElementById('lb-lbl-pop-input');
+const lbLblPopSt = document.getElementById('lb-lbl-pop-st');
+const lbLblPopOpts = document.getElementById('lb-lbl-pop-opts');
+
+function closeLbLabelPop() {{
+  if (!lbLblPop || lbLblPop.hidden) return;
+  lbLblPop.hidden = true;
+  lbLabelMenuOpen = false;
+  if (!lb.hidden) showLbChrome(true);
+}}
+
+function renderLbLabelPop() {{
+  if (!lbLblPopOpts || !labelMgr) return;
+  const item = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+  if (!item) return;
+  const {{direct, inherited}} = labelMgr.effectiveForPath(item.relpath);
+  const directSet = new Set(direct);
+  const inhSet = new Set(inherited);
+  lbLblPopOpts.replaceChildren();
+  const writable = labelMgr.isWritable();
+  if (lbLblPopInput) lbLblPopInput.disabled = !writable;
+  for (const lbl of labelMgr.getOrderedLabels()) {{
+    const row = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = directSet.has(lbl.id);
+    cb.disabled = !writable;
+    cb.addEventListener('change', async () => {{
+      cb.disabled = true;
+      if (lbLblPopSt) lbLblPopSt.textContent = 'Saving…';
+      try {{
+        await labelMgr.toggleItem(item.relpath, lbl.id, cb.checked);
+        if (lbLblPopSt) lbLblPopSt.textContent = '';
+      }} catch (err) {{
+        cb.checked = !cb.checked;
+        if (lbLblPopSt) lbLblPopSt.textContent = err.message;
+      }} finally {{
+        cb.disabled = !writable;
+      }}
+    }});
+    const span = document.createElement('span');
+    span.textContent = (lbl.id === labelMgr.FAVORITES_ID ? '★ ' : '') + lbl.name;
+    row.append(cb, span);
+    if (inhSet.has(lbl.id)) {{
+      const note = document.createElement('span');
+      note.className = 'lb-lbl-pop-inh';
+      note.textContent = 'from folder';
+      row.append(note);
+    }}
+    lbLblPopOpts.append(row);
+  }}
+}}
+
+function toggleLbLabelPop() {{
+  if (!lbLblPop || !labelMgr) return;
+  if (!lbLblPop.hidden) {{ closeLbLabelPop(); return; }}
+  const item = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+  if (!item) return;
+  lbLabelMenuOpen = true;
+  showLbChrome(false);
+  if (lbLblPopSt) lbLblPopSt.textContent = labelMgr.isWritable() ? '' : 'Read-only volume';
+  if (lbLblPopInput) lbLblPopInput.value = '';
+  renderLbLabelPop();
+  lbLblPop.hidden = false;
+  labelMgr.refreshFromServer().then(() => {{ if (!lbLblPop.hidden) renderLbLabelPop(); }}).catch(() => {{}});
+}}
+
+function syncLbLabelsUi() {{
+  if (!labelMgr) return;
+  const item = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+  if (!item) {{
+    if (lbPills) lbPills.replaceChildren();
+    return;
+  }}
+  if (lbFav) {{
+    const fav = labelMgr.isFavorited(item.relpath);
+    const dirFav = labelMgr.isDirectlyFavorited(item.relpath);
+    lbFav.setAttribute('aria-pressed', String(fav));
+    lbFav.textContent = fav ? '★' : '☆';
+    lbFav.title = dirFav ? 'Remove from Favorites (S)' : (fav ? 'Favorited via parent folder · click to favorite directly (S)' : 'Add to Favorites (S)');
+  }}
+  if (lbPills) {{
+    const {{direct, inherited}} = labelMgr.effectiveForPath(item.relpath);
+    lbPills.replaceChildren();
+    for (const lid of direct) {{
+      const lbl = labelMgr.getLabelById(lid);
+      if (!lbl) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lb-pill';
+      b.textContent = (lid === labelMgr.FAVORITES_ID ? '★ ' : '') + lbl.name;
+      b.title = 'Edit labels (L)';
+      b.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); }});
+      lbPills.append(b);
+    }}
+    for (const lid of inherited) {{
+      const lbl = labelMgr.getLabelById(lid);
+      if (!lbl) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lb-pill inherited';
+      b.textContent = (lid === labelMgr.FAVORITES_ID ? '★ ' : '') + lbl.name;
+      b.title = 'Inherited from parent folder · click to edit labels (L)';
+      b.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); }});
+      lbPills.append(b);
+    }}
+  }}
+  if (lbLblPop && !lbLblPop.hidden) renderLbLabelPop();
+}}
+
+async function toggleCurrentLbFav() {{
+  if (!labelMgr) return;
+  const item = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+  if (!item) return;
+  const want = !labelMgr.isDirectlyFavorited(item.relpath);
+  try {{
+    await labelMgr.toggleItem(item.relpath, labelMgr.FAVORITES_ID, want);
+    showLbToast(want ? '★ Added to Favorites' : 'Removed from Favorites');
+  }} catch (err) {{
+    showLbToast(err.message || 'Could not update Favorites');
+  }}
+}}
+
 function hideLbChrome() {{
   clearTimeout(chromeTimer);
   chromeTimer = null;
-  if (!lb.hidden && !isVideoActive()) lb.classList.add('chrome-hidden');
+  if (!lb.hidden && !isVideoActive() && !lbLabelMenuOpen) lb.classList.add('chrome-hidden');
 }}
 function showLbChrome(autoHide = true) {{
   lb.classList.remove('chrome-hidden');
   clearTimeout(chromeTimer);
   chromeTimer = null;
-  if (autoHide && !lb.hidden && !overBar && !slideMenuOpen && !isVideoActive()) {{
+  if (autoHide && !lb.hidden && !overBar && !slideMenuOpen && !lbLabelMenuOpen && !isVideoActive()) {{
     chromeTimer = setTimeout(() => {{
-      if (!lb.hidden && !overBar && !slideMenuOpen && !isVideoActive()) lb.classList.add('chrome-hidden');
+      if (!lb.hidden && !overBar && !slideMenuOpen && !lbLabelMenuOpen && !isVideoActive()) lb.classList.add('chrome-hidden');
     }}, lbMode === 'slideshow' ? 3500 : 4500);
   }}
 }}
@@ -3173,6 +3653,7 @@ function toggleSlide() {{
   if (!isImageActive()) return;
   overBar = false;
   slideMenuOpen = false;
+  closeLbLabelPop();
   resetZoomState(false);
   lbMode = 'slideshow';
   if (isIosOrIpadOs()) {{
@@ -3316,6 +3797,7 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
 
   lbTitle.textContent = item.title;
   lbCount.textContent = (lbIdx + 1) + ' / ' + lbItems.length;
+  syncLbLabelsUi();
   lbRaw.href = item.raw;
   lbDl.href = item.raw + '?download=1';
   if (!lb.hidden) syncLbUrl(item, false);
@@ -3435,6 +3917,7 @@ function closeLb(fromPopState = false) {{
   chromeTimer = null;
   overBar = false;
   slideMenuOpen = false;
+  closeLbLabelPop();
   stopSlideTimer();
   lbMode = 'browse';
   zoomScale = 1;
@@ -3551,6 +4034,31 @@ lbZoom.addEventListener('click', (e) => {{
 }});
 lbZin.addEventListener('click', (e) => {{ e.stopPropagation(); stepZoom(1); }});
 lbSlide.addEventListener('click', (e) => {{ e.stopPropagation(); toggleSlide(); }});
+if (lbFav) lbFav.addEventListener('click', (e) => {{ e.stopPropagation(); toggleCurrentLbFav(); lbFav.blur(); }});
+if (lbLbl) lbLbl.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); lbLbl.blur(); }});
+if (lbLblPopClose) lbLblPopClose.addEventListener('click', (e) => {{ e.stopPropagation(); closeLbLabelPop(); }});
+if (lbLblPop) {{
+  lbLblPop.addEventListener('click', (e) => e.stopPropagation());
+  lbLblPop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  lbLblPop.addEventListener('touchstart', (e) => e.stopPropagation());
+}}
+if (lbLblPopForm && lbLblPopInput) {{
+  lbLblPopForm.addEventListener('submit', async (e) => {{
+    e.preventDefault();
+    e.stopPropagation();
+    const name = lbLblPopInput.value.trim();
+    const item = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+    if (!name || !item || !labelMgr || !labelMgr.isWritable()) return;
+    if (lbLblPopSt) lbLblPopSt.textContent = 'Saving…';
+    try {{
+      await labelMgr.toggleItem(item.relpath, null, true, name);
+      lbLblPopInput.value = '';
+      if (lbLblPopSt) lbLblPopSt.textContent = 'Label added.';
+    }} catch (err) {{
+      if (lbLblPopSt) lbLblPopSt.textContent = err.message;
+    }}
+  }});
+}}
 if (lbFs) lbFs.addEventListener('click', (e) => {{
   e.stopPropagation();
   if (getFsEl() === lb) exitLbFullscreen();
@@ -3676,9 +4184,16 @@ document.addEventListener('keydown', (event) => {{
   if (lb.hidden) return;
   const onVideo = document.activeElement === lbVid;
   const onSelect = document.activeElement === lbSlideSec;
+  const onLbInput = document.activeElement === lbLblPopInput;
   const hasMod = event.metaKey || event.ctrlKey || event.altKey;
-  if (event.key === 'Escape') {{ event.preventDefault(); closeLb(); }}
-  else if (onSelect || hasMod) return;
+  if (event.key === 'Escape') {{
+    event.preventDefault();
+    if (lbLblPop && !lbLblPop.hidden) closeLbLabelPop();
+    else closeLb();
+  }}
+  else if (onSelect || onLbInput || hasMod) return;
+  else if ((event.key === 's' || event.key === 'S') && !onVideo && labelMgr) {{ event.preventDefault(); toggleCurrentLbFav(); }}
+  else if ((event.key === 'l' || event.key === 'L') && !onVideo && labelMgr) {{ event.preventDefault(); toggleLbLabelPop(); }}
   else if (event.key === 'ArrowLeft' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx > 0) {{ if (isImageActive()) slideTrackTo(-1); else showLb(lbIdx - 1); }} }}
   else if (event.key === 'ArrowRight' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx < lbItems.length - 1) {{ if (isImageActive()) slideTrackTo(1); else showLb(lbIdx + 1); }} }}
   else if (event.key === 'ArrowUp' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(true); }}
@@ -3762,7 +4277,8 @@ function endMouseDrag(e) {{
         lastMouseClickTime = now;
         lastMouseClickX = e.clientX;
         lastMouseClickY = e.clientY;
-        if (lb.classList.contains('chrome-hidden')) showLbChrome(true);
+        if (lbLblPop && !lbLblPop.hidden) closeLbLabelPop();
+        else if (lb.classList.contains('chrome-hidden')) showLbChrome(true);
         else {{ ignoreMouseWakeUntil = now + 250; hideLbChrome(); }}
       }}
     }}
@@ -3968,8 +4484,9 @@ function endTouch(e) {{
       lastTapTime = now;
       lastTapX = td.startX;
       lastTapY = td.startY;
-      // Single tap: toggle/peek bottom bar (in slideshow, peeks controls while keeping playback running)
-      if (lb.classList.contains('chrome-hidden')) showLbChrome(true);
+      // Single tap: close label popover if open, else toggle/peek bottom bar
+      if (lbLblPop && !lbLblPop.hidden) closeLbLabelPop();
+      else if (lb.classList.contains('chrome-hidden')) showLbChrome(true);
       else hideLbChrome();
     }}
     return;
@@ -4210,7 +4727,40 @@ document.addEventListener('keydown', (e) => {{
     }}
   }}
 }});
+gridEl.addEventListener('click', (e) => {{
+  const pillBtn = e.target instanceof Element ? e.target.closest('button[data-filter-label]') : null;
+  if (pillBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    labelMgr.addFilterLabel(pillBtn.dataset.filterLabel);
+  }}
+}});
 rowsBody.addEventListener('click', async (e) => {{
+  const pillBtn = e.target.closest('button[data-filter-label]');
+  if (pillBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    labelMgr.addFilterLabel(pillBtn.dataset.filterLabel);
+    return;
+  }}
+  const favBtn = e.target.closest('button.fav-act');
+  if (favBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    const p = favBtn.dataset.favPath;
+    if (p) {{
+      const want = !labelMgr.isDirectlyFavorited(p);
+      labelMgr.toggleItem(p, labelMgr.FAVORITES_ID, want).catch(() => {{}});
+    }}
+    return;
+  }}
+  const lblBtn = e.target.closest('button.lbl-act');
+  if (lblBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    labelMgr.openItemDialog(lblBtn.dataset.lblPath, lblBtn.dataset.lblTitle);
+    return;
+  }}
   const foldBtn = e.target.closest('button.fold-btn');
   if (foldBtn) {{
     e.preventDefault();
