@@ -2,6 +2,23 @@
 
 All notable changes to `mediaserve` are documented here.
 
+## [0.9.0] - 2026-12-21
+
+### Added
+- **On-root portable labeling & Favorites (`.mediaserve-labels.json`):** Star (`☆`/`★`) and tag files or folders with custom labels stored directly inside each root (atomic writes, `flock` locking, `ETag`/`If-Match` concurrency, hidden from listings/downloads/WebDAV). Supports **folder label inheritance** (tagging a folder automatically tags its descendants in search and UI with a dashed indicator), removable inline `×` label pills on a dedicated row below each item, a **Manage Root Labels** modal (create/rename/delete + JSON backup export/import), and an appearing/disappearing **inline Labels popover** (`🏷 Label` / `L`, Favorite `S`) inside the image/video lightbox that works even in native fullscreen.
+- **macOS Finder tag inheritance:** Reads native macOS Finder tags (`com.apple.metadata:_kMDItemUserTags` + legacy `FinderInfo` fallback) via `libSystem` `getxattr`, inherits folder Finder tags, displays colored Finder dots in pills and dropdowns (`🔴🟠🟡🟢🔵🟣⚪`), and makes them searchable (`label:red`, `is:labeled`, etc.).
+- **Structured boolean search & fast parallel `os.scandir()` tree index (`RootTreeIndex`):** Supports `"exact phrase"`, `OR`, `NOT`, `-exclude`, `(grouping)`, `label:`/`tag:`, `ext:`, `type:`, `path:`, `is:hidden`, `is:visible`, `is:labeled`, `is:unlabeled`, `is:fav`, trailing-slash folder matching (`bl/`), multi-label chips with **Match: ALL (AND) / ANY (OR)**, and clickable Search tips. Backed by a background-warmed per-root `RootTreeIndex` with parallel `os.scandir()`, deferred `stat()`, and client-side `recursiveCatalog` caching for millisecond filtering.
+- **Per-root Open Password gate & persistent cookie secret:** Lock any entire root behind a salted PBKDF2-SHA256 password (blocking HTML browse, APIs, thumbnails, streams, and WebDAV with `401` until unlocked), with a `🔒 Lock Root` header button, Touch ID / Mac password reset, dedicated **Remove Password** control in Admin, and a persistent `0600` HMAC signing key (`~/.Library/Application Support/MediaServe/.cookie-secret`) so restarts don't log out active sessions.
+- **Per-root Video Autoplay toggle:** Enable or disable automatic video playback per root in Admin (respected in both the lightbox and `/_play`).
+- **iPadOS & iOS standalone PWA polish:** Dynamic `/manifest.webmanifest` covering the full app prefix + standalone same-origin link interception so switching roots never triggers iPadOS's in-app Safari sheet; always-fullscreen zero-chrome image viewing on iOS/iPadOS (grid & list); large floating top-right close `✕` button; never-hiding video controls with top/bottom scrubber clearance and horizontal touch/trackpad swipe on videos.
+- **List view ergonomics & cleaner header:** Recursive defaults to ON (persisted), collapsed folders & scroll/selection persist per directory, tapping a folder icon/row collapses/expands (while folder name opens it) with pixel-steady viewport anchoring, current folder appears naturally as the leftmost tree root when browsing subfolders, `↑`/`↓`/`Enter`/`←`/`→`/`/`/`?` keyboard navigation synced with mouse hover, bigger list action buttons with lock icons (`🔒`/`🔓`) for private items, and Roots/Theme/Dotfiles/Shortcuts consolidated into Admin + a `⌨ Shortcuts` (`?`) popup.
+
+## [0.8.0] - 2026-12-21
+
+### Added
+- **Ken Burns slideshow motion (`Off` / `KB` / `KB+`) & auto cross-fade:** Reusable `assets/slideshow-fx.js` module with size-aware top/middle-weighted pan/zoom trajectories (`K` shortcut + `KB` button) and smooth `420ms` cross-fade on auto-advance (keeping slide animation on drag/keys).
+- **Full-bleed app icons & favicons:** Updated MediaServe favicon and Apple Touch icon to full-bleed artwork without white borders.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added

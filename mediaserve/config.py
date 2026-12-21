@@ -103,11 +103,13 @@ class RootConfig:
     path: str
     cache_mode: str = "on_root"  # "on_root" | "ephemeral" | "local"
     thumbs_enabled: bool = True
+    video_autoplay: bool = True
     show_hidden_default: bool = False
     unlisted: bool = False
     allowed_users: list[str] = field(default_factory=list)
     hidden_paths: list[str] = field(default_factory=list)
     hidden_passcode_hash: str = ""
+    access_passcode_hash: str = ""
     mount: MountConfig = field(default_factory=MountConfig)
 
     def __post_init__(self) -> None:
@@ -128,6 +130,7 @@ class RootConfig:
                 clean_h.append(norm)
         self.hidden_paths = clean_h
         self.hidden_passcode_hash = str(self.hidden_passcode_hash or "").strip()
+        self.access_passcode_hash = str(self.access_passcode_hash or "").strip()
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -136,6 +139,7 @@ class RootConfig:
             "path": self.path,
             "cache_mode": self.cache_mode,
             "thumbs_enabled": self.thumbs_enabled,
+            "video_autoplay": self.video_autoplay,
             "show_hidden_default": self.show_hidden_default,
             "mount": self.mount.to_dict(),
         }
@@ -147,6 +151,8 @@ class RootConfig:
             d["hidden_paths"] = list(self.hidden_paths)
         if self.hidden_passcode_hash:
             d["hidden_passcode_hash"] = self.hidden_passcode_hash
+        if self.access_passcode_hash:
+            d["access_passcode_hash"] = self.access_passcode_hash
         return d
 
     @classmethod
@@ -161,11 +167,13 @@ class RootConfig:
             path=str(data.get("path", "")),
             cache_mode=str(data.get("cache_mode", "on_root")),
             thumbs_enabled=bool(data.get("thumbs_enabled", True)),
+            video_autoplay=bool(data.get("video_autoplay", True)),
             show_hidden_default=bool(data.get("show_hidden_default", False)),
             unlisted=bool(data.get("unlisted", False)),
             allowed_users=list(users or []),
             hidden_paths=list(data.get("hidden_paths") or []),
             hidden_passcode_hash=str(data.get("hidden_passcode_hash") or ""),
+            access_passcode_hash=str(data.get("access_passcode_hash") or ""),
             mount=MountConfig.from_dict(data.get("mount")),
         )
 

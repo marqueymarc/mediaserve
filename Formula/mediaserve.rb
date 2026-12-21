@@ -1,7 +1,7 @@
 class Mediaserve < Formula
-  desc "Read-only multi-root macOS web media browser, WebDAV server, and tvOS backend"
-  homepage "https://github.com/OWNER/mediaserve"
-  url "https://github.com/OWNER/mediaserve/archive/refs/tags/v0.6.0.tar.gz"
+  desc "Multi-root macOS web media browser with labels, Finder tags, fast search, WebDAV & tvOS backend"
+  homepage "https://github.com/marqueymarc/mediaserve"
+  url "https://github.com/marqueymarc/mediaserve/archive/refs/tags/v0.9.0.tar.gz"
   sha256 "REPLACE_WITH_RELEASE_SHA256"
   license "MIT"
 

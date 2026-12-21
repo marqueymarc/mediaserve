@@ -15,6 +15,7 @@ from pathlib import Path
 PBKDF2_ITERS = 200_000
 PBKDF2_DKLEN = 32
 UNLOCK_TTL_SECS = 1800  # 30 minutes
+OPEN_TTL_SECS = 43200  # 12 hours
 
 
 def normalize_hidden_path(raw: str) -> str:
@@ -71,21 +72,41 @@ class UnlockManager:
     MAX_FAILURES = 5
     FAILURE_WINDOW_SECS = 300.0
 
-    def __init__(self) -> None:
-        self._secret = secrets.token_bytes(32)
+    def __init__(self, secret_path: Path | None = None) -> None:
+        self._secret = self._load_or_create_secret(secret_path)
         self._lock = threading.Lock()
         self._failures: dict[str, deque[float]] = {}
 
-    def cookie_name(self, slug: str) -> str:
-        return f"ms_unlock_{slug}"
+    @staticmethod
+    def _load_or_create_secret(secret_path: Path | None) -> bytes:
+        if secret_path is None:
+            secret_path = Path.home() / "Library" / "Application Support" / "MediaServe" / ".cookie-secret"
+        try:
+            if secret_path.is_file():
+                raw = secret_path.read_bytes().strip()
+                if len(raw) >= 32:
+                    return raw[:32]
+            secret_path.parent.mkdir(parents=True, exist_ok=True)
+            key = secrets.token_bytes(32)
+            fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, key)
+            finally:
+                os.close(fd)
+            return key
+        except OSError:
+            return secrets.token_bytes(32)
 
-    def make_token(self, slug: str, passcode_hash: str, ttl: int = UNLOCK_TTL_SECS) -> str:
+    def cookie_name(self, slug: str, scope: str = "unlock") -> str:
+        return f"ms_{scope}_{slug}"
+
+    def make_token(self, slug: str, passcode_hash: str, ttl: int = UNLOCK_TTL_SECS, scope: str = "unlock") -> str:
         exp = int(time.time()) + ttl
-        msg = f"{slug}:{exp}:{passcode_hash}".encode("utf-8")
+        msg = f"{scope}:{slug}:{exp}:{passcode_hash}".encode("utf-8")
         sig = hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
         return f"{exp}.{sig}"
 
-    def verify_token(self, slug: str, token: str, passcode_hash: str) -> bool:
+    def verify_token(self, slug: str, token: str, passcode_hash: str, scope: str = "unlock") -> bool:
         if not token or not passcode_hash or "." not in token:
             return False
         exp_str, sig = token.split(".", 1)
@@ -95,15 +116,16 @@ class UnlockManager:
             return False
         if exp < int(time.time()):
             return False
-        msg = f"{slug}:{exp}:{passcode_hash}".encode("utf-8")
+        msg = f"{scope}:{slug}:{exp}:{passcode_hash}".encode("utf-8")
         expected = hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
         return hmac.compare_digest(sig, expected)
 
-    def check_and_record_attempt(self, slug: str, passcode: str, stored_hash: str) -> tuple[int, str]:
+    def check_and_record_attempt(self, slug: str, passcode: str, stored_hash: str, scope: str = "unlock") -> tuple[int, str]:
         """Returns (http_status, error_message_if_any)."""
+        bucket = f"{scope}:{slug}"
         with self._lock:
             now = time.monotonic()
-            dq = self._failures.setdefault(slug, deque())
+            dq = self._failures.setdefault(bucket, deque())
             cutoff = now - self.FAILURE_WINDOW_SECS
             while dq and dq[0] < cutoff:
                 dq.popleft()
