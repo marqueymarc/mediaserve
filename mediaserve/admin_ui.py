@@ -25,8 +25,8 @@ def render_admin_html(config_path: str, ffmpeg_available: bool, app_prefix: str 
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MediaServe Admin</title>
-<link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png">
-<link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png?v=3">
+<link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png?v=3">
 <style>
 :root{{color-scheme:light dark;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--hover:#f2ece0;--ok:#2f6f4e;--warn-bg:#fff6e5;--warn-border:#d9a441}}
 @media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--hover:#2a241e;--ok:#5fb989;--warn-bg:#2a2214;--warn-border:#8a6828}}}}

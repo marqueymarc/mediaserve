@@ -286,8 +286,8 @@ def _offline_page(rt: RootRuntime, status_info: dict[str, Any], prefix: str, can
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{heading}</title>
-<link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png">
-<link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png">
+<link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
+<link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
 :root{{color-scheme:light dark;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8}}
 @media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a}}}}
@@ -1073,8 +1073,8 @@ class MediaServeHandler(BaseHTTPRequestHandler):
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>MediaServe</title>
-<link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png">
-<link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png?v=3">
+<link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png?v=3">
 <style>
 :root{{color-scheme:light dark;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--ok:#2f6f4e}}
 @media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--ok:#5fb989}}}}
@@ -1803,8 +1803,8 @@ syncT();
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{html.escape(title_path)}</title>
-<link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png">
-<link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png">
+<link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
+<link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
 :root{{color-scheme:light dark;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--hover:#f2ece0}}
 @media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--hover:#2a241e}}}}
@@ -3997,8 +3997,8 @@ if (unmountBtn) {{
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>{title}</title>
-<link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png">
-<link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png">
+<link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
+<link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
 :root{{color-scheme:dark;--bg:#111;--panel:#1c1917;--ink:#f0eae0;--muted:#a99d8e;--accent:#e07f6f;--border:#3a322b}}
 *{{box-sizing:border-box}}
