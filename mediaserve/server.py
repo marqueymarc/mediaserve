@@ -5117,6 +5117,14 @@ gridEl.addEventListener('click', (e) => {{
     labelMgr.addFilterLabel(pillBtn.dataset.filterLabel);
   }}
 }});
+rowsBody.addEventListener('pointerover', (e) => {{
+  if (e.pointerType !== 'mouse' || viewMode !== 'list' || !lb.hidden) return;
+  const tr = e.target instanceof Element ? e.target.closest('tr[data-item-path]') : null;
+  if (!tr || tr.dataset.itemPath === selectedPath) return;
+  selectedPath = tr.dataset.itemPath || '';
+  for (const prev of rowsBody.querySelectorAll('tr.selected')) prev.classList.remove('selected');
+  tr.classList.add('selected');
+}});
 rowsBody.addEventListener('click', async (e) => {{
   const unlblBtn = e.target.closest('button[data-unlabel-id]');
   if (unlblBtn && labelMgr) {{
