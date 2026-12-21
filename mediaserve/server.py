@@ -5025,13 +5025,15 @@ document.addEventListener('keydown', (e) => {{
   }}
   if (!lb.hidden || (unlockModal && !unlockModal.hidden)) return;
   const active = document.activeElement;
-  const inInput = active instanceof Element && active.matches('input,textarea,select,button');
+  const inInput = active instanceof Element && active.matches('input,textarea,select');
+  const inControl = active instanceof Element && active.matches('input,textarea,select,button');
   const hasMod = e.metaKey || e.ctrlKey || e.altKey;
 
   if (viewMode === 'list' && !inInput && !hasMod && !e.shiftKey) {{
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {{
       if (!activeItems.length) return;
       e.preventDefault();
+      suppressHoverSelectUntil = Date.now() + 450;
       const curIdx = selectedPath ? activeItems.findIndex((it) => it.path === selectedPath) : -1;
       const nextIdx = e.key === 'ArrowDown'
         ? (curIdx < 0 ? 0 : Math.min(activeItems.length - 1, curIdx + 1))
@@ -5045,6 +5047,7 @@ document.addEventListener('keydown', (e) => {{
       if (e.key === 'ArrowRight') {{
         if (!curItem) return;
         e.preventDefault();
+        suppressHoverSelectUntil = Date.now() + 450;
         if (recursive && curItem.is_dir) {{
           if (collapsedDirs.has(curItem.rel)) {{
             toggleFolderCollapse(curItem.rel, curItem.path);
@@ -5060,14 +5063,16 @@ document.addEventListener('keydown', (e) => {{
       }}
       if (e.key === 'ArrowLeft') {{
         e.preventDefault();
+        suppressHoverSelectUntil = Date.now() + 450;
         if (recursive && curItem) {{
           if (curItem.is_dir && !collapsedDirs.has(curItem.rel)) {{
             toggleFolderCollapse(curItem.rel, curItem.path);
             return;
           }}
-          if (curItem.rel.includes('/')) {{
-            const parentRel = curItem.rel.slice(0, curItem.rel.lastIndexOf('/'));
-            const parentItem = activeItems.find((it) => it.is_dir && it.rel === parentRel);
+          let probe = curItem.rel;
+          while (probe.includes('/')) {{
+            probe = probe.slice(0, probe.lastIndexOf('/'));
+            const parentItem = activeItems.find((it) => it.is_dir && it.rel === probe);
             if (parentItem) {{
               selectRowByPath(parentItem.path, true);
               return;
@@ -5081,7 +5086,7 @@ document.addEventListener('keydown', (e) => {{
   }}
 
   if (e.key === 'Enter' && !hasMod && !e.shiftKey) {{
-    if (inInput) return;
+    if (inControl) return;
     if (active instanceof Element) {{
       const focusedMedia = active.closest('a[data-media]');
       if (focusedMedia) {{
