@@ -4162,6 +4162,16 @@ rowsBody.addEventListener('click', async (e) => {{
     if (e.target instanceof Element && e.target.closest('a.dl,.rel-sub a,button')) return;
     const tr = e.target instanceof Element ? e.target.closest('tr[data-item-path]') : null;
     if (!tr) return;
+    // In recursive mode, tapping/clicking the folder icon, triangle, or row body collapses/expands it;
+    // tapping the actual folder name link navigates into the folder.
+    const folderNameLink = e.target instanceof Element ? e.target.closest('td.name .row-main > div > a[href]') : null;
+    if (recursive && tr.dataset.isDir === '1' && tr.dataset.itemRel && !folderNameLink) {{
+      e.preventDefault();
+      e.stopPropagation();
+      selectRowByPath(tr.dataset.itemPath, false);
+      toggleFolderCollapse(tr.dataset.itemRel, tr.dataset.itemPath);
+      return;
+    }}
     // If user clicked directly on a link inside the row, let the link handler run after selecting
     if (e.target instanceof Element && e.target.closest('a[href]')) {{
       selectRowByPath(tr.dataset.itemPath, false);
