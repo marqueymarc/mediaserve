@@ -3051,13 +3051,19 @@ if (lbFx && lbKb) {{
   }});
 }}
 
+function isIosOrIpadOs() {{
+  return /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    || window.matchMedia('(pointer: coarse)').matches;
+}}
+
 function toggleSlide() {{
   if (lbMode === 'slideshow') {{
     stopSlideTimer();
     if (lbFx) lbFx.clearKenBurns(lbImgCur);
     lbMode = 'browse';
     syncModeUi();
-    if (slideEnteredFs) exitLbFullscreen();
+    if (slideEnteredFs && !isIosOrIpadOs()) exitLbFullscreen();
     showLbChrome(true);
     showLbToast('Slideshow paused');
     return;
@@ -3067,8 +3073,9 @@ function toggleSlide() {{
   slideMenuOpen = false;
   resetZoomState(false);
   lbMode = 'slideshow';
-  const isTouchPrimary = window.matchMedia('(pointer: coarse)').matches;
-  if (isTouchPrimary && enterLbFullscreen()) slideEnteredFs = true;
+  if (isIosOrIpadOs()) {{
+    enterLbFullscreen();
+  }}
   startSlideTimer();
   if (lbFx) lbFx.startKenBurns(lbImgCur);
   hideLbChrome();
@@ -3291,8 +3298,13 @@ function openLb(rawHref, opts = {{}}) {{
     syncLbUrl(lbItems[idx], true);
   }}
   showLb(idx);
-  showLbChrome(true);
-  try {{ lbClose.focus({{preventScroll: true}}); }} catch {{ lbClose.focus(); }}
+  if (isIosOrIpadOs() && lbItems[idx].kind === 'image') {{
+    if (!opts.fromUrl) enterLbFullscreen();
+    hideLbChrome();
+  }} else {{
+    showLbChrome(true);
+    try {{ lbClose.focus({{preventScroll: true}}); }} catch {{ lbClose.focus(); }}
+  }}
 }}
 
 function closeLb(fromPopState = false) {{
