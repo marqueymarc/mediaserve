@@ -3488,7 +3488,18 @@ function selectRowByPath(itemPath, scrollIntoView = false) {{
   }}
   if (match) {{
     match.classList.add('selected');
-    if (scrollIntoView) match.scrollIntoView({{block: 'nearest', behavior: 'smooth'}});
+    if (scrollIntoView) {{
+      const r = match.getBoundingClientRect();
+      const topPad = (topChrome && !topChrome.classList.contains('nav-hidden'))
+        ? Math.max(12, topChrome.getBoundingClientRect().bottom + 10)
+        : 12;
+      const bottomPad = window.innerHeight - 16;
+      if (r.top < topPad) {{
+        window.scrollTo({{top: Math.max(0, window.scrollY + r.top - topPad), behavior: 'smooth'}});
+      }} else if (r.bottom > bottomPad) {{
+        window.scrollTo({{top: Math.max(0, window.scrollY + r.bottom - bottomPad), behavior: 'smooth'}});
+      }}
+    }}
   }}
   saveGalleryScroll();
   return match;
