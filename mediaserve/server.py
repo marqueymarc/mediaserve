@@ -1811,8 +1811,6 @@ if (_isStandalonePwa) {{
             results.sort(key=lambda e: (not e["is_dir"], e["mtime_ts"], e["rel"].lower()), reverse=reverse)
         else:
             results.sort(key=_preorder_key, reverse=reverse)
-        for r in results:
-            r.pop("mtime_ts", None)
         self._send_json(200, {"results": results, "truncated": truncated}, head_only=head_only)
 
     def _handle_list_json(self, rt: RootRuntime, qs: dict[str, list[str]], head_only: bool) -> None:
@@ -2496,6 +2494,7 @@ let sortBy = {json.dumps(sort_by)};
 let sortOrder = {json.dumps(order)};
 let rawItems = [];
 let activeItems = [];
+let recursiveCatalog = null; // cached full recursive list for CUR_DIR when not truncated
 const COLLAPSED_STORAGE_KEY = LS_PREFIX + 'collapsed:' + CUR_DIR;
 let collapsedDirs = new Set();
 let selectedPath = '';
@@ -2655,9 +2654,23 @@ function matchesType(it) {{
   return false;
 }}
 
+function preorderCompare(a, b) {{
+  const ap = a.rel.toLowerCase().split('/');
+  const bp = b.rel.toLowerCase().split('/');
+  const n = Math.min(ap.length, bp.length);
+  for (let i = 0; i < n; i++) {{
+    const aIsDirSeg = a.is_dir || i < ap.length - 1;
+    const bIsDirSeg = b.is_dir || i < bp.length - 1;
+    if (aIsDirSeg !== bIsDirSeg) return aIsDirSeg ? 1 : -1;
+    if (ap[i] !== bp[i]) return ap[i] < bp[i] ? -1 : 1;
+  }}
+  return ap.length - bp.length;
+}}
+
 function sortList(list) {{
   const rev = sortOrder === 'desc' ? -1 : 1;
   return list.slice().sort((a, b) => {{
+    if (recursive && sortBy === 'name') return preorderCompare(a, b) * rev;
     if (a.is_dir !== b.is_dir) return (a.is_dir ? -1 : 1) * (sortOrder === 'desc' && sortBy === 'name' ? -1 : 1);
     if (sortBy === 'size') return ((a.size - b.size) || a.rel.localeCompare(b.rel)) * rev;
     if (sortBy === 'mtime') return (((a.mtime_ts || 0) - (b.mtime_ts || 0)) || a.rel.localeCompare(b.rel)) * rev;
@@ -2870,10 +2883,11 @@ async function refreshList(preserveAnchor = false) {{
   const wantHiddenOnly = hiddenOnly;
   const activeLbls = labelMgr ? labelMgr.getActiveLabels() : [];
   const lblMode = labelMgr ? labelMgr.getLabelMode() : 'all';
-  if (!recursive) {{
+  const localSource = !recursive ? INITIAL_ITEMS : recursiveCatalog;
+  if (localSource !== null) {{
     if (recAbort) recAbort.abort();
     isTruncated = false;
-    const filtered = INITIAL_ITEMS.filter((it) => {{
+    const filtered = localSource.filter((it) => {{
       if (!matchesType(it)) return false;
       if (wantHiddenOnly && (!UNLOCKED || !it.is_hidden)) return false;
       if (labelMgr && !labelMgr.matchesActiveLabelFilter(it.path)) return false;
@@ -2895,6 +2909,7 @@ async function refreshList(preserveAnchor = false) {{
   recAbort = new AbortController();
   summaryEl.textContent = 'Scanning subfolders…';
   try {{
+    const isUnfiltered = !q && allTypes && !wantHiddenOnly && !activeLbls.length;
     let url = PREFIX + '_api/search?dir=' + encodeURIComponent(CUR_DIR) +
       '&q=' + encodeURIComponent(q) +
       '&type=' + encodeURIComponent(typeQueryParam()) +
@@ -2910,6 +2925,9 @@ async function refreshList(preserveAnchor = false) {{
     const data = await resp.json();
     isTruncated = Boolean(data.truncated);
     rawItems = data.results || [];
+    if (isUnfiltered && !isTruncated) {{
+      recursiveCatalog = rawItems.slice();
+    }}
     if (labelMgr) labelMgr.registerItemsFinderTags(rawItems);
     applyCollapseFilter();
     if (preserveAnchor && anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
@@ -3038,6 +3056,16 @@ if (typeof window.createMediaServeLabels === 'function') {{
     onChange: () => {{
       if (typeof syncLbLabelsUi === 'function') syncLbLabelsUi();
       syncFilterUrlParams();
+      // If we're in a truncated (>2000) recursive view with no active label filter,
+      // just re-render the current list in-place instead of re-walking the filesystem.
+      const hasLabelFilter = (labelMgr && labelMgr.getActiveLabels().length > 0)
+        || /(?:^|\\s)-?(?:label|tag):|is:(?:fav|favorite|favorites|labeled|tagged|unlabeled|untagged)\\b/i.test(filter.value);
+      if (recursive && recursiveCatalog === null && !hasLabelFilter && rawItems.length) {{
+        const anchors = captureVisibleAnchors();
+        applyCollapseFilter();
+        if (anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
+        return;
+      }}
       refreshList(true);
     }},
   }});
@@ -4970,7 +4998,7 @@ rowsBody.addEventListener('click', async (e) => {{
     return np === norm || np.startsWith(norm + '/');
   }};
   if (nextHidden && !UNLOCKED) {{
-    for (const arr of [INITIAL_ITEMS, rawItems, activeItems]) {{
+    for (const arr of [INITIAL_ITEMS, rawItems, activeItems, recursiveCatalog].filter(Boolean)) {{
       for (let i = arr.length - 1; i >= 0; i--) {{
         if (matchesHiddenPath(arr[i].path)) arr.splice(i, 1);
       }}
@@ -4990,7 +5018,7 @@ rowsBody.addEventListener('click', async (e) => {{
     sentinel.hidden = rendered >= activeItems.length;
     updateSummary();
   }} else {{
-    for (const arr of [INITIAL_ITEMS, rawItems, activeItems]) {{
+    for (const arr of [INITIAL_ITEMS, rawItems, activeItems, recursiveCatalog].filter(Boolean)) {{
       for (const it of arr) {{
         if (matchesHiddenPath(it.path)) it.is_hidden = nextHidden;
       }}
