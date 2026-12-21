@@ -2873,10 +2873,9 @@ function renderParentPrefix() {{
       ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(cp) + '" data-currently-hidden="' + (isHid ? '1' : '0') + '" title="' + (isHid ? 'Private — click to make public' : 'Make private (hide in MediaServe)') + '">' + (isHid ? '🔒' : '🔓') + '</button>'
       : '';
     const hidBadge = isHid ? '<span class="hid-tag">🔒 Private</span>' : '';
-    const curBadge = '<span class="hid-tag">Current folder</span>';
     rowsBody.insertAdjacentHTML('beforeend',
       '<tr class="cur-folder-row' + (isHid ? ' is-hidden' : '') + '" data-current-folder="1" data-item-path="' + escHtml(cp) + '" data-is-dir="1">' +
-      '<td class="name"><div class="row-main"><span class="ico">📁</span><div class="name-col"><strong>' + escHtml(cn) + '/</strong>' + curBadge + hidBadge + lblPills + '</div></div></td>' +
+      '<td class="name"><div class="row-main"><span class="ico">📁</span><div class="name-col"><a href="' + escHtml(location.pathname) + '">' + escHtml(cn) + '/</a>' + hidBadge + lblPills + '</div></div></td>' +
       '<td class="size">—</td><td class="mtime">—</td><td class="act"><span class="act-grp">' + lblActs + hideBtn + '</span></td></tr>'
     );
   }}
@@ -2922,10 +2921,11 @@ function appendBatch() {{
       : '';
     const hidBadge = it.is_hidden ? '<span class="hid-tag">🔒 Private</span>' : '';
     let subSpan = '';
-    let depth = 0;
+    const hasTopFolder = Boolean(CUR_DIR_INFO && (allTypes || selectedTypes.has('folders')));
+    let depth = hasTopFolder ? 1 : 0;
     if (recursive && it.rel.includes('/')) {{
       const subDir = it.rel.slice(0, it.rel.lastIndexOf('/'));
-      depth = Math.min(6, subDir.split('/').length);
+      depth = Math.min(6, subDir.split('/').length + (hasTopFolder ? 1 : 0));
       const fullSubDir = (CUR_DIR === '/' ? '' : CUR_DIR) + '/' + subDir;
       const subHref = PREFIX + encPath(fullSubDir.replace(/^\\//, '')) + '/';
       subSpan = '<span class="rel-sub"><a href="' + escHtml(subHref) + '">' + escHtml(subDir) + '/</a></span>';
