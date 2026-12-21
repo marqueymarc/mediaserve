@@ -72,10 +72,30 @@ class UnlockManager:
     MAX_FAILURES = 5
     FAILURE_WINDOW_SECS = 300.0
 
-    def __init__(self) -> None:
-        self._secret = secrets.token_bytes(32)
+    def __init__(self, secret_path: Path | None = None) -> None:
+        self._secret = self._load_or_create_secret(secret_path)
         self._lock = threading.Lock()
         self._failures: dict[str, deque[float]] = {}
+
+    @staticmethod
+    def _load_or_create_secret(secret_path: Path | None) -> bytes:
+        if secret_path is None:
+            secret_path = Path.home() / "Library" / "Application Support" / "MediaServe" / ".cookie-secret"
+        try:
+            if secret_path.is_file():
+                raw = secret_path.read_bytes().strip()
+                if len(raw) >= 32:
+                    return raw[:32]
+            secret_path.parent.mkdir(parents=True, exist_ok=True)
+            key = secrets.token_bytes(32)
+            fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, key)
+            finally:
+                os.close(fd)
+            return key
+        except OSError:
+            return secrets.token_bytes(32)
 
     def cookie_name(self, slug: str, scope: str = "unlock") -> str:
         return f"ms_{scope}_{slug}"

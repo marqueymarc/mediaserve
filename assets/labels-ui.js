@@ -334,6 +334,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     const headers = {};
     if (etag) headers['If-None-Match'] = etag;
     const resp = await fetch(PREFIX + '_api/labels', {headers, cache: 'no-store'});
+    if (resp.status === 401) { location.reload(); return data; }
     const wHdr = resp.headers.get('X-Labels-Writable');
     if (wHdr !== null) writable = wHdr === '1';
     if (resp.status === 304) return data;
@@ -357,6 +358,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload),
     });
+    if (resp.status === 401) { location.reload(); return {}; }
     const out = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(out.error || 'Could not update label.');
     etag = resp.headers.get('ETag') || etag;
@@ -379,6 +381,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
         headers: {'Content-Type': 'application/json', 'If-Match': etag || '""'},
         body: JSON.stringify(next),
       });
+      if (resp.status === 401) { location.reload(); return null; }
       if (resp.status === 412 && attempt === 0) {
         await refreshFromServer();
         continue;

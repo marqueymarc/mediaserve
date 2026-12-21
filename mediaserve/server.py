@@ -3122,6 +3122,8 @@ async function refreshList(preserveAnchor = false) {{
       url += '&label_mode=' + encodeURIComponent(lblMode);
     }}
     const resp = await fetch(url, {{signal: recAbort.signal, cache: 'no-store'}});
+    if (resp.status === 401) {{ location.reload(); return; }}
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
     isTruncated = Boolean(data.truncated);
     rawItems = data.results || [];
