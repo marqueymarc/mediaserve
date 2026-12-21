@@ -3599,7 +3599,26 @@ let wheelLastDir = 0;
 let wheelMinAbsDx = Infinity;
 let wheelLastAdvanceTime = 0;
 lbStage.addEventListener('wheel', (e) => {{
-  if (!isImageActive()) return;
+  if (!isImageActive() && !isVideoActive()) return;
+  if (isVideoActive()) {{
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {{
+      e.preventDefault();
+      const now = Date.now();
+      clearTimeout(wheelSwipeReset);
+      wheelSwipeReset = setTimeout(() => {{ wheelSwipeX = 0; wheelSwipeLocked = false; }}, 160);
+      if (wheelSwipeLocked && (now - wheelLastAdvanceTime < 450)) return;
+      wheelSwipeX += e.deltaX;
+      if (Math.abs(wheelSwipeX) >= 55) {{
+        const dir = wheelSwipeX > 0 ? 1 : -1;
+        wheelSwipeX = 0;
+        wheelSwipeLocked = true;
+        wheelLastAdvanceTime = now;
+        const nextIdx = lbIdx + dir;
+        if (nextIdx >= 0 && nextIdx < lbItems.length) showLb(nextIdx);
+      }}
+    }}
+    return;
+  }}
   e.preventDefault();
   if (e.ctrlKey) {{
     zoomTo(zoomScale * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY, false);
@@ -3775,6 +3794,7 @@ for (const evName of ['gesturestart', 'gesturechange', 'gestureend']) {{
 
 let pinch = null;
 let touchDrag = null;
+let videoSwipe = null;
 let lastTapTime = 0, lastTapX = 0, lastTapY = 0;
 
 function beginTouchPinch(touches) {{
@@ -3802,6 +3822,26 @@ function beginTouchPinch(touches) {{
 }}
 
 lbStage.addEventListener('touchstart', (e) => {{
+  if (isVideoActive()) {{
+    if (e.touches.length !== 1) {{ videoSwipe = null; return; }}
+    if (e.target instanceof Element && e.target.closest('button,select')) return;
+    const t = e.touches[0];
+    const onVideoEl = e.target === lbVid;
+    if (onVideoEl) {{
+      const vr = lbVid.getBoundingClientRect();
+      // Leave bottom 76px of video completely free for native scrubber/controls
+      if (t.clientY >= vr.bottom - 76) return;
+    }}
+    videoSwipe = {{
+      startX: t.clientX,
+      startY: t.clientY,
+      startTime: Date.now(),
+      dx: 0,
+      dy: 0,
+      onSurround: !onVideoEl,
+    }};
+    return;
+  }}
   if (!isImageActive()) return;
   if (e.target instanceof Element && e.target.closest('button,video,select')) return;
   e.preventDefault();
@@ -3827,6 +3867,16 @@ lbStage.addEventListener('touchstart', (e) => {{
 }}, {{passive: false}});
 
 lbStage.addEventListener('touchmove', (e) => {{
+  if (videoSwipe) {{
+    if (e.touches.length !== 1) {{ videoSwipe = null; return; }}
+    const t = e.touches[0];
+    videoSwipe.dx = t.clientX - videoSwipe.startX;
+    videoSwipe.dy = t.clientY - videoSwipe.startY;
+    if (videoSwipe.onSurround && Math.abs(videoSwipe.dx) > Math.abs(videoSwipe.dy) && Math.abs(videoSwipe.dx) > 10) {{
+      e.preventDefault();
+    }}
+    return;
+  }}
   if (!isImageActive()) return;
   if (!pinch && !touchDrag) return;
   e.preventDefault();
@@ -3863,6 +3913,20 @@ lbStage.addEventListener('touchmove', (e) => {{
 }}, {{passive: false}});
 
 function endTouch(e) {{
+  if (videoSwipe) {{
+    const vs = videoSwipe;
+    videoSwipe = null;
+    if (e.type === 'touchend') {{
+      const dt = Math.max(1, Date.now() - vs.startTime);
+      const vel = Math.abs(vs.dx) / dt;
+      const stageW = lbStage.clientWidth || window.innerWidth;
+      const isHoriz = Math.abs(vs.dx) > Math.abs(vs.dy) * 1.25;
+      const shouldAdvance = isHoriz && (Math.abs(vs.dx) >= Math.max(48, stageW * 0.14) || (Math.abs(vs.dx) >= 28 && vel > 0.35));
+      if (shouldAdvance && vs.dx < 0 && lbIdx < lbItems.length - 1) showLb(lbIdx + 1);
+      else if (shouldAdvance && vs.dx > 0 && lbIdx > 0) showLb(lbIdx - 1);
+    }}
+    return;
+  }}
   if (pinch) {{
     if (e.touches.length < 2) {{
       pinch = null;
