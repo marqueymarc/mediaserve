@@ -1,4 +1,4 @@
-"""mediaserve — multi-root read-only web media & file browser for macOS."""
+"""mediaserve — multi-root macOS web media browser with on-root labels, Finder tags, fast search, and WebDAV."""
 from __future__ import annotations
 
 from pathlib import Path
