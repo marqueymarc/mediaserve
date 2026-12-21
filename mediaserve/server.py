@@ -48,6 +48,7 @@ _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 _FAVICON_PNG: bytes = (_ASSETS_DIR / "favicon.png").read_bytes() if (_ASSETS_DIR / "favicon.png").is_file() else b""
 _FAVICON_SVG: bytes = (_ASSETS_DIR / "mediaserve.svg").read_bytes() if (_ASSETS_DIR / "mediaserve.svg").is_file() else b""
 _APPLE_TOUCH_PNG: bytes = (_ASSETS_DIR / "apple-touch-icon.png").read_bytes() if (_ASSETS_DIR / "apple-touch-icon.png").is_file() else b""
+_SLIDESHOW_FX_JS: bytes = (_ASSETS_DIR / "slideshow-fx.js").read_bytes() if (_ASSETS_DIR / "slideshow-fx.js").is_file() else b""
 
 HIDDEN_NAMES = frozenset({
     ".DS_Store",
@@ -1144,6 +1145,9 @@ syncT();
         if raw_path == "/apple-touch-icon.png" and _APPLE_TOUCH_PNG:
             self._send_bytes(200, "image/png", _APPLE_TOUCH_PNG, head_only=head_only, cache_control="public, max-age=86400")
             return
+        if raw_path == "/slideshow-fx.js" and _SLIDESHOW_FX_JS:
+            self._send_bytes(200, "text/javascript; charset=utf-8", _SLIDESHOW_FX_JS, head_only=head_only, cache_control="no-cache")
+            return
         if raw_path == "/_health":
             self._send_json(
                 200,
@@ -1242,6 +1246,9 @@ syncT();
             return
         if sub_path == "/apple-touch-icon.png" and _APPLE_TOUCH_PNG:
             self._send_bytes(200, "image/png", _APPLE_TOUCH_PNG, head_only=head_only, cache_control="public, max-age=86400")
+            return
+        if sub_path == "/slideshow-fx.js" and _SLIDESHOW_FX_JS:
+            self._send_bytes(200, "text/javascript; charset=utf-8", _SLIDESHOW_FX_JS, head_only=head_only, cache_control="no-cache")
             return
         if sub_path == "/_api/health":
             st = rt.mount.status()
@@ -2020,6 +2027,7 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 <option value="30">30s</option>
 </select>
 </span>
+<button id="lb-kb" type="button" aria-pressed="false" title="Ken Burns motion (K)">KB</button>
 <button id="lb-fs" type="button" aria-pressed="false" title="Fullscreen (F)">⛶</button>
 <button id="lb-share" type="button" title="Share MediaServe link">⤴ Share</button>
 <a id="lb-raw" target="_blank" rel="noopener">↗ Raw</a>
@@ -2040,6 +2048,7 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 <button id="lb-next" class="lb-nav lb-next" type="button" aria-label="Next">›</button>
 </div>
 </div>
+<script src="{html.escape(prefix)}slideshow-fx.js"></script>
 <script>
 'use strict';
 const INITIAL_ITEMS = {initial_json};
@@ -2994,14 +3003,19 @@ function startSlideTimer() {{
       return;
     }}
     const n = lbItems.length;
+    let nextCand = (lbIdx + 1) % n;
     for (let step = 1; step <= n; step++) {{
       const cand = (lbIdx + step) % n;
       if (lbItems[cand].kind === 'image') {{
-        showLb(cand, true);
-        return;
+        nextCand = cand;
+        break;
       }}
     }}
-    showLb((lbIdx + 1) % n, true);
+    if (lbFx && lbItems[nextCand] && lbItems[nextCand].kind === 'image') {{
+      lbFx.crossfade(lbImgCur, () => showLb(nextCand, true));
+    }} else {{
+      showLb(nextCand, true);
+    }}
   }}, slideSec * 1000);
   syncModeUi();
 }}
@@ -3011,9 +3025,36 @@ function stepSlideSpeed(faster) {{
   const nextIdx = faster ? Math.max(0, idx - 1) : Math.min(SLIDE_STEPS.length - 1, idx + 1);
   setSlideSec(SLIDE_STEPS[nextIdx], true);
 }}
+
+// Reusable Slideshow FX (3-state Ken Burns Off/KB/KB+ & auto cross-fade)
+const lbKb = document.getElementById('lb-kb');
+const lbFx = typeof window.createSlideshowFX === 'function'
+  ? window.createSlideshowFX({{
+      frameEl: lbStage,
+      storageKey: LS_PREFIX + 'kenBurns.v1',
+      xfadeClass: 'lb-xfade',
+      xfadeBg: '#0b0a09',
+      xfadeMs: 420,
+      getDurationSec: () => slideSec,
+      isSlideshowActive: () => lbMode === 'slideshow',
+      isZoomed: () => zoomScale > 1.001,
+      getActiveImg: () => lbImgCur,
+      onToast: (msg) => showLbToast(msg),
+    }})
+  : null;
+if (lbFx && lbKb) {{
+  lbFx.syncButton(lbKb);
+  lbKb.addEventListener('click', (e) => {{
+    e.stopPropagation();
+    lbFx.cycleMode(lbKb);
+    lbKb.blur();
+  }});
+}}
+
 function toggleSlide() {{
   if (lbMode === 'slideshow') {{
     stopSlideTimer();
+    if (lbFx) lbFx.clearKenBurns(lbImgCur);
     lbMode = 'browse';
     syncModeUi();
     if (slideEnteredFs) exitLbFullscreen();
@@ -3029,8 +3070,9 @@ function toggleSlide() {{
   const isTouchPrimary = window.matchMedia('(pointer: coarse)').matches;
   if (isTouchPrimary && enterLbFullscreen()) slideEnteredFs = true;
   startSlideTimer();
+  if (lbFx) lbFx.startKenBurns(lbImgCur);
   hideLbChrome();
-  showLbToast('Slideshow · ' + slideSec + 's');
+  showLbToast('Slideshow · ' + slideSec + 's' + (lbFx ? lbFx.labelSuffix() : ''));
 }}
 
 function resetVideo() {{
@@ -3159,6 +3201,8 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
   panX = 0;
   panY = 0;
   lbImgCur.classList.remove('anim');
+  lbImgCur.style.transition = '';
+  lbImgCur.style.transformOrigin = '';
   lbImgCur.style.transform = '';
 
   lbTitle.textContent = item.title;
@@ -3172,6 +3216,7 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
   lbZoom.hidden = false;
   lbZin.hidden = item.kind !== 'image';
   if (lbSlideGrp) lbSlideGrp.hidden = item.kind !== 'image';
+  if (lbKb) lbKb.hidden = item.kind !== 'image';
 
   if (item.kind === 'image') {{
     const targetUrl = item.view || item.raw;
@@ -3184,6 +3229,7 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
       setTrackPosition(-33.333333, 0, false);
       syncModeUi();
       syncNeighborSlots();
+      if (lbMode === 'slideshow' && lbFx && lbFx.isActive()) lbFx.startKenBurns(lbImgCur);
     }};
     if (instantFromTrack || (lbImgCur.getAttribute('src') === targetUrl && lbImgCur.complete && lbImgCur.naturalWidth > 0)) {{
       commitImage();
@@ -3452,10 +3498,11 @@ document.addEventListener('keydown', (event) => {{
   const hasMod = event.metaKey || event.ctrlKey || event.altKey;
   if (event.key === 'Escape') {{ event.preventDefault(); closeLb(); }}
   else if (onSelect || hasMod) return;
-  else if (event.key === 'ArrowLeft' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx > 0) showLb(lbIdx - 1); }}
-  else if (event.key === 'ArrowRight' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx < lbItems.length - 1) showLb(lbIdx + 1); }}
+  else if (event.key === 'ArrowLeft' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx > 0) {{ if (isImageActive()) slideTrackTo(-1); else showLb(lbIdx - 1); }} }}
+  else if (event.key === 'ArrowRight' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx < lbItems.length - 1) {{ if (isImageActive()) slideTrackTo(1); else showLb(lbIdx + 1); }} }}
   else if (event.key === 'ArrowUp' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(true); }}
   else if (event.key === 'ArrowDown' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(false); }}
+  else if ((event.key === 'k' || event.key === 'K') && !onVideo && isImageActive() && lbFx) {{ event.preventDefault(); lbFx.cycleMode(lbKb); }}
   else if ((event.key === 'f' || event.key === 'F') && canFullscreen()) {{
     event.preventDefault();
     if (getFsEl() === lb) exitLbFullscreen();
