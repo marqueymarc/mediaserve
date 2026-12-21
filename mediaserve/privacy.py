@@ -15,6 +15,7 @@ from pathlib import Path
 PBKDF2_ITERS = 200_000
 PBKDF2_DKLEN = 32
 UNLOCK_TTL_SECS = 1800  # 30 minutes
+OPEN_TTL_SECS = 43200  # 12 hours
 
 
 def normalize_hidden_path(raw: str) -> str:
@@ -76,16 +77,16 @@ class UnlockManager:
         self._lock = threading.Lock()
         self._failures: dict[str, deque[float]] = {}
 
-    def cookie_name(self, slug: str) -> str:
-        return f"ms_unlock_{slug}"
+    def cookie_name(self, slug: str, scope: str = "unlock") -> str:
+        return f"ms_{scope}_{slug}"
 
-    def make_token(self, slug: str, passcode_hash: str, ttl: int = UNLOCK_TTL_SECS) -> str:
+    def make_token(self, slug: str, passcode_hash: str, ttl: int = UNLOCK_TTL_SECS, scope: str = "unlock") -> str:
         exp = int(time.time()) + ttl
-        msg = f"{slug}:{exp}:{passcode_hash}".encode("utf-8")
+        msg = f"{scope}:{slug}:{exp}:{passcode_hash}".encode("utf-8")
         sig = hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
         return f"{exp}.{sig}"
 
-    def verify_token(self, slug: str, token: str, passcode_hash: str) -> bool:
+    def verify_token(self, slug: str, token: str, passcode_hash: str, scope: str = "unlock") -> bool:
         if not token or not passcode_hash or "." not in token:
             return False
         exp_str, sig = token.split(".", 1)
@@ -95,15 +96,16 @@ class UnlockManager:
             return False
         if exp < int(time.time()):
             return False
-        msg = f"{slug}:{exp}:{passcode_hash}".encode("utf-8")
+        msg = f"{scope}:{slug}:{exp}:{passcode_hash}".encode("utf-8")
         expected = hmac.new(self._secret, msg, hashlib.sha256).hexdigest()
         return hmac.compare_digest(sig, expected)
 
-    def check_and_record_attempt(self, slug: str, passcode: str, stored_hash: str) -> tuple[int, str]:
+    def check_and_record_attempt(self, slug: str, passcode: str, stored_hash: str, scope: str = "unlock") -> tuple[int, str]:
         """Returns (http_status, error_message_if_any)."""
+        bucket = f"{scope}:{slug}"
         with self._lock:
             now = time.monotonic()
-            dq = self._failures.setdefault(slug, deque())
+            dq = self._failures.setdefault(bucket, deque())
             cutoff = now - self.FAILURE_WINDOW_SECS
             while dq and dq[0] < cutoff:
                 dq.popleft()

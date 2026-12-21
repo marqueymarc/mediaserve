@@ -50,6 +50,7 @@ from .labels import (
 )
 from .mounts import MountProvider, create_mount_provider, inspect_path
 from .privacy import (
+    OPEN_TTL_SECS,
     UNLOCK_TTL_SECS,
     UnlockManager,
     authenticate_local_owner,
@@ -274,6 +275,85 @@ class MediaServeHTTPServer(ThreadingHTTPServer):
             for rt in self.runtimes.values():
                 rt.cleanup()
         super().server_close()
+
+
+def _root_lock_page(rt: RootRuntime, prefix: str, app_prefix: str = "", can_admin: bool = False) -> str:
+    ap = app_prefix.rstrip("/")
+    heading = html.escape(rt.config.label)
+    admin_link = f'<a class="link-btn" href="{html.escape(ap)}/_admin">⚙ Admin</a>' if can_admin else ""
+    return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>{heading} — Password Required</title>
+<link rel="manifest" href="{html.escape(ap)}/manifest.webmanifest">
+<link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
+<link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
+<style>
+:root{{color-scheme:light dark;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8}}
+@media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a}}}}
+:root[data-theme="light"]{{color-scheme:light;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8}}
+:root[data-theme="dark"]{{color-scheme:dark;--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a}}
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--paper);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:1.25rem}}
+main{{max-width:25rem;width:100%;background:var(--field);border:1px solid var(--line);border-top:4px solid var(--accent);border-radius:8px;padding:1.5rem 1.65rem}}
+.top-row{{display:flex;justify-content:space-between;align-items:center;gap:.6rem;margin-bottom:.35rem}}
+h1{{margin:0;font-size:1.35rem;line-height:1.2}}
+.link-btn{{font-size:.82rem;color:var(--ink);background:var(--paper);border:1px solid var(--border);border-radius:4px;padding:.24rem .55rem;text-decoration:none}}
+.link-btn:hover{{border-color:var(--accent);color:var(--accent)}}
+p{{margin:.4rem 0 1rem;font-size:.9rem;color:var(--muted)}}
+form{{display:grid;gap:.65rem}}
+input[type="password"]{{width:100%;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--border);border-radius:5px;padding:.52rem .7rem;min-height:44px}}
+button[type="submit"]{{font:inherit;font-weight:600;color:#fff;background:var(--accent);border:1px solid var(--accent);border-radius:5px;padding:.52rem .9rem;min-height:44px;cursor:pointer}}
+button[type="submit"]:disabled{{opacity:.6;cursor:default}}
+#err{{font-size:.86rem;color:var(--accent);min-height:1.2em;margin-top:.35rem}}
+</style>
+<script>(function(){{try{{var t=localStorage.getItem('ms.theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
+<main>
+<div class="top-row"><h1>🔒 {heading}</h1>{admin_link}</div>
+<p>Enter the password to open this root.</p>
+<form id="open-form">
+<input id="open-pw" type="password" autocomplete="current-password" placeholder="Password" autofocus required>
+<button id="open-btn" type="submit">Unlock Root</button>
+</form>
+<div id="err" role="alert"></div>
+</main>
+<script>
+'use strict';
+const PREFIX = {json.dumps(prefix)};
+const form = document.getElementById('open-form');
+const pwEl = document.getElementById('open-pw');
+const btn = document.getElementById('open-btn');
+const errEl = document.getElementById('err');
+form.addEventListener('submit', async (e) => {{
+  e.preventDefault();
+  const pw = pwEl.value;
+  if (!pw) return;
+  btn.disabled = true;
+  errEl.textContent = '';
+  try {{
+    const resp = await fetch(PREFIX + '_api/open-unlock', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{passcode: pw}}),
+    }});
+    const data = await resp.json().catch(() => ({{}}));
+    if (resp.ok) {{ location.reload(); return; }}
+    errEl.textContent = data.error || 'Incorrect password.';
+    pwEl.value = '';
+    pwEl.focus();
+  }} catch {{
+    errEl.textContent = 'Could not reach server.';
+  }} finally {{
+    btn.disabled = false;
+  }}
+}});
+</script>
+</html>
+"""
 
 
 def _offline_page(rt: RootRuntime, status_info: dict[str, Any], prefix: str, can_admin: bool = False, app_prefix: str = "") -> str:
@@ -509,10 +589,27 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             jar.load(raw_cookie)
         except Exception:
             return False
-        morsel = jar.get(self.server.unlock.cookie_name(rt.config.slug))
+        morsel = jar.get(self.server.unlock.cookie_name(rt.config.slug, scope="unlock"))
         if not morsel:
             return False
-        return self.server.unlock.verify_token(rt.config.slug, morsel.value, h)
+        return self.server.unlock.verify_token(rt.config.slug, morsel.value, h, scope="unlock")
+
+    def _is_root_open_authorized(self, rt: RootRuntime) -> bool:
+        h = rt.config.access_passcode_hash
+        if not h:
+            return True
+        raw_cookie = self.headers.get("Cookie") or ""
+        if not raw_cookie:
+            return False
+        jar = SimpleCookie()
+        try:
+            jar.load(raw_cookie)
+        except Exception:
+            return False
+        morsel = jar.get(self.server.unlock.cookie_name(rt.config.slug, scope="open"))
+        if not morsel:
+            return False
+        return self.server.unlock.verify_token(rt.config.slug, morsel.value, h, scope="open")
 
     def _is_path_blocked(self, rt: RootRuntime, rel_path: str) -> bool:
         parts = [p for p in unquote(rel_path).replace("\\", "/").split("/") if p]
@@ -670,6 +767,9 @@ class MediaServeHandler(BaseHTTPRequestHandler):
         if not self._check_root_acl(rt):
             self._send_bytes(403, "text/plain; charset=utf-8", b"Forbidden\n")
             return
+        if not self._is_root_open_authorized(rt):
+            self._send_bytes(401, "text/plain; charset=utf-8", b"Password required\n")
+            return
         if not rt.mount.is_available():
             self._send_bytes(503, "text/plain; charset=utf-8", b"Volume unmounted\n")
             return
@@ -762,6 +862,39 @@ class MediaServeHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"status": "ok"})
             except OSError as exc:
                 self._send_json(500, {"error": str(exc)})
+            return
+
+        if sub_path == "/_api/open-unlock":
+            if not rt.config.access_passcode_hash:
+                self._send_json(200, {"status": "ok", "open": True})
+                return
+            data = self._read_json_body()
+            if data is None:
+                self._send_json(400, {"error": "Invalid JSON body."})
+                return
+            code, err = self.server.unlock.check_and_record_attempt(
+                rt.config.slug,
+                str(data.get("passcode") or ""),
+                rt.config.access_passcode_hash,
+                scope="open",
+            )
+            if code != 200:
+                self._send_json(code, {"error": err})
+                return
+            tok = self.server.unlock.make_token(rt.config.slug, rt.config.access_passcode_hash, ttl=OPEN_TTL_SECS, scope="open")
+            cname = self.server.unlock.cookie_name(rt.config.slug, scope="open")
+            cookie = f"{cname}={tok}; HttpOnly; SameSite=Strict; Path={prefix}; Max-Age={OPEN_TTL_SECS}"
+            self._send_json(200, {"status": "ok", "open": True}, extra_headers=[("Set-Cookie", cookie)])
+            return
+
+        if sub_path == "/_api/open-lock":
+            cname = self.server.unlock.cookie_name(rt.config.slug, scope="open")
+            cookie = f"{cname}=; HttpOnly; SameSite=Strict; Path={prefix}; Max-Age=0"
+            self._send_json(200, {"status": "ok", "open": False}, extra_headers=[("Set-Cookie", cookie)])
+            return
+
+        if not self._is_root_open_authorized(rt):
+            self._send_json(401, {"error": "Password required to access this root."})
             return
 
         if sub_path == "/_api/mount":
@@ -926,6 +1059,9 @@ class MediaServeHandler(BaseHTTPRequestHandler):
         if not self._check_root_acl(rt):
             self._send_json(403, {"error": "Forbidden."})
             return
+        if not self._is_root_open_authorized(rt):
+            self._send_json(401, {"error": "Password required to access this root."})
+            return
         if not rt.mount.is_available():
             self._send_json(503, {"error": "Volume unmounted."})
             return
@@ -1017,8 +1153,10 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             for rt in self.server.list_runtimes():
                 d = rt.config.to_dict()
                 d.pop("hidden_passcode_hash", None)
+                d.pop("access_passcode_hash", None)
                 has_pw = bool(rt.config.hidden_passcode_hash)
                 d["has_passcode"] = has_pw
+                d["has_access_passcode"] = bool(rt.config.access_passcode_hash)
                 d["hidden_count"] = len(rt.config.hidden_paths)
                 if has_pw:
                     d["hidden_paths"] = []
@@ -1077,6 +1215,7 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             existing = cfg.get_root(str(data.get("slug") or "").strip().lower())
             if existing is not None:
                 data.setdefault("hidden_passcode_hash", existing.hidden_passcode_hash)
+                data.setdefault("access_passcode_hash", existing.access_passcode_hash)
                 if "hidden_paths" not in data:
                     data["hidden_paths"] = list(existing.hidden_paths)
             try:
@@ -1088,7 +1227,9 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             self.server.save_and_reload(cfg)
             out = rc.to_dict()
             out.pop("hidden_passcode_hash", None)
+            out.pop("access_passcode_hash", None)
             out["has_passcode"] = bool(rc.hidden_passcode_hash)
+            out["has_access_passcode"] = bool(rc.access_passcode_hash)
             self._send_json(200, {"status": "ok", "root": out})
             return
         if raw_path.startswith("/_admin/api/roots/") and raw_path.endswith("/passcode"):
@@ -1113,6 +1254,49 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             rc.hidden_passcode_hash = hash_passcode(new_pw) if new_pw else ""
             self.server.save_and_reload(cfg)
             self._send_json(200, {"status": "ok", "has_passcode": bool(rc.hidden_passcode_hash)})
+            return
+        if raw_path.startswith("/_admin/api/roots/") and raw_path.endswith("/access-passcode"):
+            slug = unquote(raw_path[len("/_admin/api/roots/"):-len("/access-passcode")]).strip("/")
+            data = self._read_json_body()
+            if data is None:
+                self._send_json(400, {"error": "Invalid JSON body."})
+                return
+            cfg = load_config(self.server.config_path)
+            rc = cfg.get_root(slug)
+            if rc is None:
+                self._send_json(404, {"error": "Root not found."})
+                return
+            cur_pw = str(data.get("current_passcode") or "")
+            new_pw = str(data.get("new_passcode") or "")
+            if rc.access_passcode_hash and not verify_passcode(cur_pw, rc.access_passcode_hash):
+                self._send_json(403, {"error": "Incorrect current password."})
+                return
+            if new_pw and len(new_pw) < 4:
+                self._send_json(400, {"error": "Password must be at least 4 characters."})
+                return
+            rc.access_passcode_hash = hash_passcode(new_pw) if new_pw else ""
+            self.server.save_and_reload(cfg)
+            self._send_json(200, {"status": "ok", "has_access_passcode": bool(rc.access_passcode_hash)})
+            return
+        if raw_path.startswith("/_admin/api/roots/") and raw_path.endswith("/reset-access-passcode"):
+            slug = unquote(raw_path[len("/_admin/api/roots/"):-len("/reset-access-passcode")]).strip("/")
+            data = self._read_json_body() or {}
+            cfg = load_config(self.server.config_path)
+            rc = cfg.get_root(slug)
+            if rc is None:
+                self._send_json(404, {"error": "Root not found."})
+                return
+            new_pw = str(data.get("new_passcode") or "")
+            if new_pw and len(new_pw) < 4:
+                self._send_json(400, {"error": "Password must be at least 4 characters."})
+                return
+            ok, err = authenticate_local_owner(f"reset the open password for {rc.label}")
+            if not ok:
+                self._send_json(403, {"error": err or "Touch ID / Mac password authentication failed."})
+                return
+            rc.access_passcode_hash = hash_passcode(new_pw) if new_pw else ""
+            self.server.save_and_reload(cfg)
+            self._send_json(200, {"status": "ok", "has_access_passcode": bool(rc.access_passcode_hash)})
             return
         if raw_path.startswith("/_admin/api/roots/") and raw_path.endswith("/reset-passcode"):
             slug = unquote(raw_path[len("/_admin/api/roots/"):-len("/reset-passcode")]).strip("/")
@@ -1359,6 +1543,9 @@ if (_isStandalonePwa) {{
             if not self._check_root_acl(rt_d):
                 self._send_bytes(403, "text/plain; charset=utf-8", b"Forbidden\n", head_only=head_only)
                 return
+            if not self._is_root_open_authorized(rt_d):
+                self._send_bytes(401, "text/plain; charset=utf-8", b"Password required\n", head_only=head_only)
+                return
             if not rt_d.mount.is_available():
                 self._send_bytes(503, "text/plain; charset=utf-8", b"Volume unmounted\n", head_only=head_only)
                 return
@@ -1429,6 +1616,13 @@ if (_isStandalonePwa) {{
             return
         if sub_path == "/labels-ui.js" and _LABELS_UI_JS:
             self._send_bytes(200, "text/javascript; charset=utf-8", _LABELS_UI_JS, head_only=head_only, cache_control="no-cache")
+            return
+        if not self._is_root_open_authorized(rt):
+            if sub_path.startswith(("/_api/", "/_thumb", "/_view", "/_stream", "/_play")):
+                self._send_json(401, {"error": "Password required to access this root."}, head_only=head_only)
+            else:
+                page = _root_lock_page(rt, prefix, app_prefix=app_prefix, can_admin=self._can_access_admin()).encode("utf-8")
+                self._send_bytes(401, "text/html; charset=utf-8", page, head_only=head_only)
             return
         if sub_path == "/_api/health":
             st = rt.mount.status()
@@ -2017,6 +2211,11 @@ if (_isStandalonePwa) {{
                 else ""
             )
         )
+        open_lock_html = (
+            '<button id="open-lock-btn" class="btn" type="button" title="Lock this root (require password to reopen)">🔒 Lock Root</button>'
+            if rt.config.access_passcode_hash
+            else ""
+        )
         local_nav_html = (
             f'<a class="btn" href="{html.escape(ap)}/_admin" title="MediaServe Admin, Roots &amp; Settings">⚙ Admin</a>'
             if can_admin
@@ -2261,6 +2460,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <button id="v-grid" type="button" aria-pressed="false">Grid</button>
 </div>
 {lock_html}
+{open_lock_html}
 <button id="shortcuts-btn" class="btn" type="button" aria-haspopup="dialog" title="Keyboard shortcuts (?)">⌨ Shortcuts</button>
 {local_nav_html}
 {unmount_html}
@@ -4713,6 +4913,13 @@ async function doLock() {{
 if (unlockBtn) unlockBtn.addEventListener('click', () => openUnlockModal('unlock'));
 if (initPwBtn) initPwBtn.addEventListener('click', () => openUnlockModal('init'));
 if (lockBtn) lockBtn.addEventListener('click', doLock);
+const openLockBtn = document.getElementById('open-lock-btn');
+if (openLockBtn) {{
+  openLockBtn.addEventListener('click', async () => {{
+    await fetch(PREFIX + '_api/open-lock', {{method: 'POST'}});
+    location.reload();
+  }});
+}}
 if (unlockCancel) unlockCancel.addEventListener('click', () => {{ unlockModal.hidden = true; }});
 if (unlockSubmit) unlockSubmit.addEventListener('click', doUnlock);
 if (unlockPass) unlockPass.addEventListener('keydown', (e) => {{

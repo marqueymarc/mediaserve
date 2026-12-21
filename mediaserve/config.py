@@ -108,6 +108,7 @@ class RootConfig:
     allowed_users: list[str] = field(default_factory=list)
     hidden_paths: list[str] = field(default_factory=list)
     hidden_passcode_hash: str = ""
+    access_passcode_hash: str = ""
     mount: MountConfig = field(default_factory=MountConfig)
 
     def __post_init__(self) -> None:
@@ -128,6 +129,7 @@ class RootConfig:
                 clean_h.append(norm)
         self.hidden_paths = clean_h
         self.hidden_passcode_hash = str(self.hidden_passcode_hash or "").strip()
+        self.access_passcode_hash = str(self.access_passcode_hash or "").strip()
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -147,6 +149,8 @@ class RootConfig:
             d["hidden_paths"] = list(self.hidden_paths)
         if self.hidden_passcode_hash:
             d["hidden_passcode_hash"] = self.hidden_passcode_hash
+        if self.access_passcode_hash:
+            d["access_passcode_hash"] = self.access_passcode_hash
         return d
 
     @classmethod
@@ -166,6 +170,7 @@ class RootConfig:
             allowed_users=list(users or []),
             hidden_paths=list(data.get("hidden_paths") or []),
             hidden_passcode_hash=str(data.get("hidden_passcode_hash") or ""),
+            access_passcode_hash=str(data.get("access_passcode_hash") or ""),
             mount=MountConfig.from_dict(data.get("mount")),
         )
 

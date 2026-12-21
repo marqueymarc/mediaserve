@@ -232,6 +232,60 @@ class LabelsHTTPTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, 412)
 
+    def test_per_root_open_password_gate(self) -> None:
+        # Set an open password via Admin API
+        pw_body = json.dumps({"new_passcode": "open99"}).encode("utf-8")
+        with self._req(
+            "/_admin/api/roots/pics/access-passcode",
+            method="POST",
+            body=pw_body,
+            headers={"Content-Type": "application/json"},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(json.loads(resp.read().decode("utf-8"))["has_access_passcode"])
+
+        # Browse page and APIs return 401 when locked
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req("/pics/")
+        self.assertEqual(ctx.exception.code, 401)
+        self.assertIn("Password Required", ctx.exception.read().decode("utf-8"))
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req("/pics/_api/search?dir=/")
+        self.assertEqual(ctx.exception.code, 401)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req("/pics/_api/labels")
+        self.assertEqual(ctx.exception.code, 401)
+
+        # Wrong password returns 403
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req(
+                "/pics/_api/open-unlock",
+                method="POST",
+                body=json.dumps({"passcode": "wrong"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+        self.assertEqual(ctx.exception.code, 403)
+
+        # Correct password returns 200 + Set-Cookie; cookie grants access
+        with self._req(
+            "/pics/_api/open-unlock",
+            method="POST",
+            body=json.dumps({"passcode": "open99"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            set_cookie = resp.headers["Set-Cookie"]
+            cookie_pair = set_cookie.split(";", 1)[0]
+
+        with self._req("/pics/_api/labels", headers={"Cookie": cookie_pair}) as resp:
+            self.assertEqual(resp.status, 200)
+
+        with self._req("/pics/", headers={"Cookie": cookie_pair}) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("Lock Root", resp.read().decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
