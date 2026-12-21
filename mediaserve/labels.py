@@ -19,6 +19,7 @@ import plistlib
 import re
 import sys
 import threading
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -171,6 +172,128 @@ def read_finder_tags_with_inheritance(
             break
         cur = parent
     return direct, inherited
+
+
+class FinderTagCache:
+    """Thread-safe per-root TTL cache for macOS Finder tags (avoids repeated xattr syscalls)."""
+
+    TTL_SECS = 60.0
+
+    def __init__(self, mount_point: Path) -> None:
+        self.mount_point = mount_point
+        self._lock = threading.Lock()
+        # path_str -> (monotonic_ts, ctime_ns, tags_list)
+        self._entries: dict[str, tuple[float, int, list[dict[str, Any]]]] = {}
+        self._known_tags: dict[str, dict[str, Any]] = {}
+        self._warming = False
+        self._last_warm: float = 0.0
+
+    def get_tags(self, path_str: str, ctime_ns: int = 0) -> list[dict[str, Any]]:
+        if _LIBC is None:
+            return []
+        now = time.monotonic()
+        with self._lock:
+            hit = self._entries.get(path_str)
+            if hit is not None:
+                ts, cached_ct, tags = hit
+                if (now - ts) < self.TTL_SECS and (ctime_ns == 0 or cached_ct == 0 or cached_ct == ctime_ns):
+                    return tags
+        tags = read_finder_tags(path_str)
+        with self._lock:
+            self._entries[path_str] = (now, ctime_ns, tags)
+            for t in tags:
+                self._known_tags.setdefault(t["id"], t)
+        return tags
+
+    def get_with_inheritance(
+        self,
+        full_path: Path | str,
+        root_real: str,
+        dir_memo: dict[str, list[dict[str, Any]]] | None = None,
+        ctime_ns: int = 0,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Fast cached (direct_tags, inherited_tags) without per-file realpath() overhead."""
+        if _LIBC is None:
+            return [], []
+        full_str = str(full_path)
+        direct = self.get_tags(full_str, ctime_ns=ctime_ns)
+        direct_ids = {t["id"] for t in direct}
+        memo = dir_memo if dir_memo is not None else {}
+        cur = os.path.dirname(full_str)
+        inherited: list[dict[str, Any]] = []
+        seen_inh: set[str] = set()
+        # Collect ancestor chain up to root_real (or mount_point)
+        ancestors: list[str] = []
+        root_prefix = root_real.rstrip(os.sep)
+        while cur and (cur == root_prefix or cur.startswith(root_prefix + os.sep)):
+            if cur in memo:
+                for t in memo[cur]:
+                    if t["id"] not in direct_ids and t["id"] not in seen_inh:
+                        seen_inh.add(t["id"])
+                        inherited.append(t)
+                break
+            ancestors.append(cur)
+            if cur == root_prefix:
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        if ancestors:
+            # Build cumulative ancestor tags top-down so every dir in memo holds its full chain
+            base_chain: list[dict[str, Any]] = list(memo.get(cur, []))
+            for d in reversed(ancestors):
+                d_tags = self.get_tags(d)
+                seen_d = {t["id"] for t in base_chain}
+                for t in d_tags:
+                    if t["id"] not in seen_d:
+                        seen_d.add(t["id"])
+                        base_chain.append(t)
+                memo[d] = list(base_chain)
+            for t in base_chain:
+                if t["id"] not in direct_ids and t["id"] not in seen_inh:
+                    seen_inh.add(t["id"])
+                    inherited.append(t)
+        return direct, inherited
+
+    def known_tags(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return sorted(self._known_tags.values(), key=lambda t: t["name"].lower())
+
+    def warm_async(self, hidden_names: frozenset[str]) -> None:
+        """Warm the Finder tag cache in the background (at most once per TTL)."""
+        if _LIBC is None or not self.mount_point.is_dir():
+            return
+        now = time.monotonic()
+        with self._lock:
+            if self._warming or (now - self._last_warm) < self.TTL_SECS:
+                return
+            self._warming = True
+
+        def _worker() -> None:
+            deadline = time.monotonic() + 8.0
+            try:
+                root_real = os.path.realpath(str(self.mount_point))
+                self.get_tags(root_real)
+                for cur_root, dirs, files in os.walk(root_real):
+                    if time.monotonic() > deadline:
+                        break
+                    dirs[:] = [d for d in dirs if d not in hidden_names and not d.startswith(".")]
+                    self.get_tags(cur_root)
+                    for f in files:
+                        if f in hidden_names or f.startswith("."):
+                            continue
+                        self.get_tags(os.path.join(cur_root, f))
+                        if time.monotonic() > deadline:
+                            break
+            except OSError:
+                pass
+            finally:
+                with self._lock:
+                    self._warming = False
+                    self._last_warm = time.monotonic()
+
+        threading.Thread(target=_worker, name="mediaserve-finder-tags", daemon=True).start()
 
 
 class PreconditionFailedError(Exception):

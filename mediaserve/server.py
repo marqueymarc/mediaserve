@@ -37,6 +37,7 @@ from .labels import (
     LABELS_FILENAME,
     LABELS_LOCK_FILENAME,
     MAX_LABEL_BYTES,
+    FinderTagCache,
     LabelIndex,
     LabelStore,
     PreconditionFailedError,
@@ -46,7 +47,6 @@ from .labels import (
     filter_labels_for_visibility,
     matches_search_ast,
     parse_search_query,
-    read_finder_tags_with_inheritance,
 )
 from .mounts import MountProvider, create_mount_provider, inspect_path
 from .privacy import (
@@ -184,6 +184,7 @@ class RootRuntime:
         self.mount: MountProvider = create_mount_provider(config)
         self.caches: RootCacheSet = RootCacheSet(config)
         self.labels: LabelStore = LabelStore(self.mount.mount_point)
+        self.finder_tags: FinderTagCache = FinderTagCache(self.mount.mount_point)
 
     def resolve_safe_path(self, rel_path: str) -> Path | None:
         base = os.path.realpath(str(self.mount.mount_point))
@@ -1739,7 +1740,7 @@ if (_isStandalonePwa) {{
                         continue
                 rel_from_root = "/" + rel_from_root_clean
                 direct_lbls, inherited_lbls = label_index.effective_for_path(rel_from_root)
-                fs_direct, fs_inherited = read_finder_tags_with_inheritance(full, root_real, fs_tag_cache)
+                fs_direct, fs_inherited = rt.finder_tags.get_with_inheritance(full, root_real, fs_tag_cache)
                 if fs_direct or fs_inherited:
                     label_index.register_finder_tags(fs_direct + fs_inherited)
                 eff_lbl_set = set(direct_lbls) | set(inherited_lbls) | {t["id"] for t in fs_direct} | {t["id"] for t in fs_inherited}
@@ -1975,7 +1976,7 @@ if (_isStandalonePwa) {{
                 )
             )
             rel_from_root = "/" + (f"{decoded_rel}/{name}" if decoded_rel else name)
-            fs_direct, fs_inherited = read_finder_tags_with_inheritance(directory / name, root_real, fs_dir_cache)
+            fs_direct, fs_inherited = rt.finder_tags.get_with_inheritance(directory / name, root_real, fs_dir_cache)
             initial_items.append({
                 "name": name,
                 "rel": name,
@@ -1997,6 +1998,8 @@ if (_isStandalonePwa) {{
         _, raw_label_data, labels_etag = rt.labels.get()
         vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
         labels_writable = rt.labels.is_writable()
+        rt.finder_tags.warm_async(HIDDEN_NAMES)
+        initial_finder_tags_json = json.dumps(rt.finder_tags.known_tags(), ensure_ascii=False).replace("</", "<\\/")
         initial_labels_json = json.dumps(vis_label_data, ensure_ascii=False).replace("</", "<\\/")
         initial_json = json.dumps(initial_items, ensure_ascii=False).replace("</", "<\\/")
         hidden_toggle_href = "?all=0" if show_hidden else "?all=1"
@@ -2441,6 +2444,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 'use strict';
 const INITIAL_ITEMS = {initial_json};
 const INITIAL_LABELS = {initial_labels_json};
+const INITIAL_FINDER_TAGS = {initial_finder_tags_json};
 const LABELS_ETAG = {json.dumps(labels_etag)};
 const LABELS_WRITABLE = {json.dumps(labels_writable)};
 const CUR_DIR = {json.dumps("/" + decoded_rel if decoded_rel else "/")};
@@ -3027,6 +3031,7 @@ if (typeof window.createMediaServeLabels === 'function') {{
   labelMgr = window.createMediaServeLabels({{
     prefix: PREFIX,
     initialData: INITIAL_LABELS,
+    initialFinderTags: INITIAL_FINDER_TAGS,
     initialEtag: LABELS_ETAG,
     writable: LABELS_WRITABLE,
     unlocked: UNLOCKED,

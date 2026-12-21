@@ -21,6 +21,12 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
   let fsTagsById = new Map(); // id ('fs:red') -> {id, name, color}
   let fsDirectByPath = new Map(); // itemPath -> [{id, name, color}]
   let fsInheritedByPath = new Map(); // itemPath -> [{id, name, color}]
+  if (Array.isArray(opts.initialFinderTags)) {
+    for (const t of opts.initialFinderTags) {
+      if (t && t.id && !fsTagsById.has(t.id)) fsTagsById.set(t.id, t);
+    }
+  }
+  const FINDER_TAG_EMOJI = {1: '⚪', 2: '🟢', 3: '🟣', 4: '🔵', 5: '🟡', 6: '🔴', 7: '🟠'};
 
   function registerItemsFinderTags(items) {
     if (!Array.isArray(items)) return;
@@ -470,7 +476,8 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
       const fsList = [...fsTagsById.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}));
       for (const ft of fsList) {
         if (activeLabels.includes(ft.id)) continue;
-        labelFilterSel.add(new Option('● ' + ft.name + ' (Finder)', ft.id));
+        const dot = FINDER_TAG_EMOJI[ft.color] || '🏷';
+        labelFilterSel.add(new Option(dot + ' ' + ft.name + ' (Finder)', ft.id));
       }
       labelFilterSel.value = '';
     }
