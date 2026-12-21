@@ -2150,6 +2150,17 @@ if (_isStandalonePwa) {{
                 "icon": icon_for(name, is_dir),
             })
 
+        cur_dir_info = None
+        if decoded_rel:
+            cur_fs_direct, cur_fs_inh = rt.finder_tags.get_with_inheritance(directory, root_real, fs_dir_cache)
+            cur_dir_info = {
+                "path": "/" + decoded_rel,
+                "name": decoded_rel.split("/")[-1],
+                "is_hidden": is_path_hidden(decoded_rel, hidden_paths) if hidden_paths else False,
+                "fs_tags": cur_fs_direct,
+                "fs_inherited_tags": cur_fs_inh,
+            }
+        cur_dir_info_json = json.dumps(cur_dir_info, ensure_ascii=False).replace("</", "<\\/")
         _, raw_label_data, labels_etag = rt.labels.get()
         vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
         labels_writable = rt.labels.is_writable()
@@ -2604,6 +2615,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <script>
 'use strict';
 const INITIAL_ITEMS = {initial_json};
+const CUR_DIR_INFO = {cur_dir_info_json};
 const INITIAL_LABELS = {initial_labels_json};
 const INITIAL_FINDER_TAGS = {initial_finder_tags_json};
 const LABELS_ETAG = {json.dumps(labels_etag)};
@@ -2843,13 +2855,31 @@ function sortList(list) {{
 }}
 
 function renderParentPrefix() {{
-  if (!PARENT_HREF || recursive) return;
-  rowsBody.insertAdjacentHTML('beforeend',
-    '<tr data-name=".."><td class="name"><a class="row-main" href="' + escHtml(PARENT_HREF) + '">↩ Parent directory</a></td><td class="size">—</td><td class="mtime">—</td><td class="act"></td></tr>'
-  );
-  gridEl.insertAdjacentHTML('beforeend',
-    '<a class="card" data-name=".." href="' + escHtml(PARENT_HREF) + '"><div class="cthumb is-icon">↩</div><span class="ctitle">Parent directory</span></a>'
-  );
+  if (PARENT_HREF && !recursive) {{
+    rowsBody.insertAdjacentHTML('beforeend',
+      '<tr data-name=".."><td class="name"><a class="row-main" href="' + escHtml(PARENT_HREF) + '">↩ Parent directory</a></td><td class="size">—</td><td class="mtime">—</td><td class="act"></td></tr>'
+    );
+    gridEl.insertAdjacentHTML('beforeend',
+      '<a class="card" data-name=".." href="' + escHtml(PARENT_HREF) + '"><div class="cthumb is-icon">↩</div><span class="ctitle">Parent directory</span></a>'
+    );
+  }}
+  if (CUR_DIR_INFO && (allTypes || selectedTypes.has('folders'))) {{
+    const cp = CUR_DIR_INFO.path;
+    const cn = CUR_DIR_INFO.name;
+    const isHid = Boolean(CUR_DIR_INFO.is_hidden);
+    const lblPills = labelMgr ? labelMgr.renderPillsHtml(cp) : '';
+    const lblActs = labelMgr ? labelMgr.renderRowButtonsHtml(cp, cn) : '';
+    const hideBtn = CAN_HIDE
+      ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(cp) + '" data-currently-hidden="' + (isHid ? '1' : '0') + '" title="' + (isHid ? 'Private — click to make public' : 'Make private (hide in MediaServe)') + '">' + (isHid ? '🔒' : '🔓') + '</button>'
+      : '';
+    const hidBadge = isHid ? '<span class="hid-tag">🔒 Private</span>' : '';
+    const curBadge = '<span class="hid-tag">Current folder</span>';
+    rowsBody.insertAdjacentHTML('beforeend',
+      '<tr class="cur-folder-row' + (isHid ? ' is-hidden' : '') + '" data-current-folder="1" data-item-path="' + escHtml(cp) + '" data-is-dir="1">' +
+      '<td class="name"><div class="row-main"><span class="ico">📁</span><div class="name-col"><strong>' + escHtml(cn) + '/</strong>' + curBadge + hidBadge + lblPills + '</div></div></td>' +
+      '<td class="size">—</td><td class="mtime">—</td><td class="act"><span class="act-grp">' + lblActs + hideBtn + '</span></td></tr>'
+    );
+  }}
 }}
 
 function appendBatch() {{
@@ -3238,6 +3268,7 @@ if (typeof window.createMediaServeLabels === 'function') {{
     }},
   }});
   labelMgr.registerItemsFinderTags(INITIAL_ITEMS);
+  if (CUR_DIR_INFO) labelMgr.registerItemsFinderTags([CUR_DIR_INFO]);
 }}
 
 // Sticky auto-hiding gallery header (headroom pattern)
@@ -5178,6 +5209,10 @@ rowsBody.addEventListener('click', async (e) => {{
     if (e.target instanceof Element && e.target.closest('a.dl,.rel-sub a,button')) return;
     const tr = e.target instanceof Element ? e.target.closest('tr[data-item-path]') : null;
     if (!tr) return;
+    if (tr.dataset.currentFolder === '1') {{
+      selectRowByPath(tr.dataset.itemPath, false);
+      return;
+    }}
     // In recursive mode, tapping/clicking the folder icon, triangle, or row body collapses/expands it;
     // tapping the actual folder name link navigates into the folder.
     const folderNameLink = e.target instanceof Element ? e.target.closest('td.name .row-main > div > a[href]') : null;
