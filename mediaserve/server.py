@@ -49,6 +49,7 @@ from .labels import (
     parse_search_query,
 )
 from .mounts import MountProvider, create_mount_provider, inspect_path
+from .tree_index import RootTreeIndex
 from .privacy import (
     OPEN_TTL_SECS,
     UNLOCK_TTL_SECS,
@@ -186,6 +187,7 @@ class RootRuntime:
         self.caches: RootCacheSet = RootCacheSet(config)
         self.labels: LabelStore = LabelStore(self.mount.mount_point)
         self.finder_tags: FinderTagCache = FinderTagCache(self.mount.mount_point)
+        self.tree_index: RootTreeIndex = RootTreeIndex(self.mount.mount_point, self.finder_tags, HIDDEN_NAMES)
 
     def resolve_safe_path(self, rel_path: str) -> Path | None:
         base = os.path.realpath(str(self.mount.mount_point))
@@ -910,6 +912,7 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             status, payload = rt.mount.unmount()
             if status == 200:
                 rt.caches.purge_ephemeral()
+                rt.tree_index.invalidate()
             self._send_json(status, payload)
             return
 
@@ -1854,157 +1857,117 @@ if (_isStandalonePwa) {{
         _, raw_label_data, _ = rt.labels.get()
         vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
         label_index = LabelIndex(vis_label_data)
-        fs_tag_cache: dict[str, list[dict[str, Any]]] = {}
         hidden_paths = rt.config.hidden_paths
         hide_empty_dirs = self.server.config.hide_empty_media_dirs
-        root_real = os.path.realpath(str(rt.mount.mount_point))
-        base_real = os.path.realpath(str(base_dir))
-        dirs_with_media: set[str] = set()
-        results = []
-        truncated = False
-        deadline = time.monotonic() + 6.0
+        base_rel_clean = unquote(rel_dir).strip("/")
+        base_prefix = (base_rel_clean + "/") if base_rel_clean else ""
+        base_prefix_len = len(base_prefix)
+
+        snapshot = rt.tree_index.get_snapshot()
         max_results = 2000
-        for cur_root, dirs, files in os.walk(str(base_dir)):
-            if time.monotonic() > deadline:
-                truncated = True
-                break
-            kept_dirs = []
-            for d in sorted(dirs):
-                if d in HIDDEN_NAMES or (not show_hidden and d.startswith(".")):
+        matched: list[tuple[Any, str, bool, list[str], list[str]]] = []
+        truncated = False
+        for te in snapshot:
+            if base_prefix:
+                if not te.rel_clean.startswith(base_prefix):
                     continue
-                if hidden_paths and not unlocked:
-                    d_rel = os.path.relpath(os.path.join(cur_root, d), root_real).replace(os.sep, "/")
-                    if is_path_hidden(d_rel, hidden_paths):
-                        continue
-                kept_dirs.append(d)
-            dirs[:] = kept_dirs
-
-            # Track which directories contain at least one visible media file in their subtree
-            if hide_empty_dirs and want_dirs:
-                for fname in files:
-                    if fname in HIDDEN_NAMES or (not show_hidden and fname.startswith(".")):
-                        continue
-                    _, fext = os.path.splitext(fname)
-                    if fext.lower() not in ALL_MEDIA_EXTS:
-                        continue
-                    if hidden_paths and not unlocked:
-                        f_rel = os.path.relpath(os.path.join(cur_root, fname), root_real).replace(os.sep, "/")
-                        if is_path_hidden(f_rel, hidden_paths):
-                            continue
-                    p_walk = os.path.realpath(cur_root)
-                    while p_walk not in dirs_with_media:
-                        dirs_with_media.add(p_walk)
-                        if p_walk == base_real or p_walk == os.path.dirname(p_walk):
-                            break
-                        p_walk = os.path.dirname(p_walk)
-                    break
-
-            candidates = ([(d, True) for d in dirs] if want_dirs else []) + (
-                [(f, False) for f in sorted(files)] if want_files else []
-            )
-            for name, is_dir_hint in candidates:
-                if name in HIDDEN_NAMES or (not show_hidden and name.startswith(".")):
+                rel_from_base = te.rel_clean[base_prefix_len:]
+            else:
+                rel_from_base = te.rel_clean
+            if not show_hidden and te.is_dot:
+                continue
+            if hide_empty_dirs:
+                if te.is_dir and not te.has_media:
                     continue
-                full = Path(cur_root) / name
-                rel_from_root_clean = os.path.relpath(str(full), root_real).replace(os.sep, "/")
-                item_hidden = is_path_hidden(rel_from_root_clean, hidden_paths) if hidden_paths else False
-                if item_hidden and not unlocked:
+                if te.kind == "file":
                     continue
-                if hidden_only and not item_hidden:
+            if not all_types:
+                if te.kind == "dir" and not want_dirs:
                     continue
-                rel_from_base = os.path.relpath(str(full), str(base_dir)).replace(os.sep, "/")
-                ext = "" if is_dir_hint else full.suffix.lower()
-                kind = "dir" if is_dir_hint else (
-                    "image" if ext in VIEWABLE_IMAGE_EXTS else (
-                        "legacy-video" if ext in LEGACY_VIDEO_EXTS else (
-                            "video" if ext in VIDEO_THUMB_EXTS else "file"
-                        )
-                    )
-                )
-                if hide_empty_dirs and kind == "file":
+                if te.kind == "image" and "images" not in type_tokens:
                     continue
-                if not all_types:
-                    if kind == "dir" and "folders" not in type_tokens:
-                        continue
-                    if kind == "image" and "images" not in type_tokens:
-                        continue
-                    if kind in ("video", "legacy-video") and "videos" not in type_tokens:
-                        continue
-                    if kind == "file":
-                        continue
-                rel_from_root = "/" + rel_from_root_clean
-                direct_lbls, inherited_lbls = label_index.effective_for_path(rel_from_root)
-                fs_direct, fs_inherited = rt.finder_tags.get_with_inheritance(full, root_real, fs_tag_cache)
-                if fs_direct or fs_inherited:
-                    label_index.register_finder_tags(fs_direct + fs_inherited)
-                eff_lbl_set = set(direct_lbls) | set(inherited_lbls) | {t["id"] for t in fs_direct} | {t["id"] for t in fs_inherited}
-                if req_labels:
-                    if label_mode == "any":
-                        if not any(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
-                            continue
-                    else:
-                        if not all(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
-                            continue
-                if q_ast is not None:
-                    probe_item = {
-                        "name": name,
-                        "rel": rel_from_base,
-                        "path": rel_from_root,
-                        "is_dir": is_dir_hint,
-                        "kind": kind,
-                        "is_hidden": item_hidden,
-                    }
-                    if not matches_search_ast(q_ast, probe_item, eff_lbl_set, label_index, unlocked):
-                        continue
-                try:
-                    st_f = full.stat()
-                except OSError:
+                if te.kind in ("video", "legacy-video") and "videos" not in type_tokens:
                     continue
-                is_dir = stat.S_ISDIR(st_f.st_mode)
-                if not is_dir and not stat.S_ISREG(st_f.st_mode):
+                if te.kind == "file":
                     continue
-                results.append({
-                    "name": name,
+            item_hidden = is_path_hidden(te.rel_clean, hidden_paths) if hidden_paths else False
+            if item_hidden and not unlocked:
+                continue
+            if hidden_only and not item_hidden:
+                continue
+            direct_lbls, inherited_lbls = label_index.effective_for_path(te.path)
+            if te.fs_tags or te.fs_inherited_tags:
+                label_index.register_finder_tags(te.fs_tags + te.fs_inherited_tags)
+            eff_lbl_set = set(direct_lbls) | set(inherited_lbls) | {t["id"] for t in te.fs_tags} | {t["id"] for t in te.fs_inherited_tags}
+            if req_labels:
+                if label_mode == "any":
+                    if not any(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
+                        continue
+                else:
+                    if not all(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
+                        continue
+            if q_ast is not None:
+                probe_item = {
+                    "name": te.name,
                     "rel": rel_from_base,
-                    "path": rel_from_root,
-                    "is_dir": is_dir,
-                    "kind": kind,
-                    "size": 0 if is_dir else st_f.st_size,
-                    "mtime_ts": st_f.st_mtime,
-                    "mtime": datetime.fromtimestamp(st_f.st_mtime).strftime("%Y-%m-%d %H:%M"),
-                    "mtime_ns": st_f.st_mtime_ns,
-                    "has_thumb": rt.config.thumbs_enabled and (not is_dir) and (ext in ALL_THUMB_EXTS),
-                    "needs_view": (not is_dir) and (ext in CONVERT_IMAGE_EXTS),
+                    "path": te.path,
+                    "is_dir": te.is_dir,
+                    "kind": te.kind,
                     "is_hidden": item_hidden,
-                    "labels": direct_lbls,
-                    "inherited_labels": inherited_lbls,
-                    "fs_tags": fs_direct,
-                    "fs_inherited_tags": fs_inherited,
-                    "icon": icon_for(name, is_dir),
-                    "_real": os.path.realpath(str(full)) if is_dir else "",
-                })
-                if len(results) >= max_results:
-                    truncated = True
-                    break
-            if truncated:
-                break
-        if hide_empty_dirs and want_dirs and not truncated:
-            results = [e for e in results if (not e["is_dir"]) or (e.get("_real") in dirs_with_media)]
-        for r in results:
-            r.pop("_real", None)
-        def _preorder_key(e: dict[str, Any]) -> list[tuple[int, str]]:
-            parts = e["rel"].lower().split("/")
-            if e["is_dir"]:
+                }
+                if not matches_search_ast(q_ast, probe_item, eff_lbl_set, label_index, unlocked):
+                    continue
+            matched.append((te, rel_from_base, item_hidden, direct_lbls, inherited_lbls))
+            if sort_by == "name" and len(matched) > max_results * 2:
+                # Keep plenty of headroom before final preorder sort, or collect all for accurate sort
+                pass
+
+        def _preorder_key_m(m: tuple[Any, str, bool, list[str], list[str]]) -> list[tuple[int, str]]:
+            te_m, rel_b = m[0], m[1]
+            parts = rel_b.lower().split("/")
+            if te_m.is_dir:
                 return [(1, p) for p in parts]
             return [(1, p) for p in parts[:-1]] + [(0, parts[-1])]
 
         reverse = order == "desc"
         if sort_by == "size":
-            results.sort(key=lambda e: (not e["is_dir"], e["size"], e["rel"].lower()), reverse=reverse)
+            for m in matched:
+                m[0].ensure_stat()
+            matched.sort(key=lambda m: (not m[0].is_dir, m[0].size, m[1].lower()), reverse=reverse)
         elif sort_by == "mtime":
-            results.sort(key=lambda e: (not e["is_dir"], e["mtime_ts"], e["rel"].lower()), reverse=reverse)
+            for m in matched:
+                m[0].ensure_stat()
+            matched.sort(key=lambda m: (not m[0].is_dir, m[0].mtime_ts, m[1].lower()), reverse=reverse)
         else:
-            results.sort(key=_preorder_key, reverse=reverse)
+            matched.sort(key=_preorder_key_m, reverse=reverse)
+
+        if len(matched) > max_results:
+            truncated = True
+            matched = matched[:max_results]
+
+        results = []
+        for te, rel_from_base, item_hidden, direct_lbls, inherited_lbls in matched:
+            if not te.ensure_stat():
+                continue
+            results.append({
+                "name": te.name,
+                "rel": rel_from_base,
+                "path": te.path,
+                "is_dir": te.is_dir,
+                "kind": te.kind,
+                "size": te.size,
+                "mtime_ts": te.mtime_ts,
+                "mtime": te.mtime_str,
+                "mtime_ns": te.mtime_ns,
+                "has_thumb": rt.config.thumbs_enabled and (not te.is_dir) and (te.ext in ALL_THUMB_EXTS),
+                "needs_view": (not te.is_dir) and (te.ext in CONVERT_IMAGE_EXTS),
+                "is_hidden": item_hidden,
+                "labels": direct_lbls,
+                "inherited_labels": inherited_lbls,
+                "fs_tags": te.fs_tags,
+                "fs_inherited_tags": te.fs_inherited_tags,
+                "icon": icon_for(te.name, te.is_dir),
+            })
         self._send_json(200, {"results": results, "truncated": truncated}, head_only=head_only)
 
     def _handle_list_json(self, rt: RootRuntime, qs: dict[str, list[str]], head_only: bool) -> None:
@@ -2190,7 +2153,7 @@ if (_isStandalonePwa) {{
         _, raw_label_data, labels_etag = rt.labels.get()
         vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
         labels_writable = rt.labels.is_writable()
-        rt.finder_tags.warm_async(HIDDEN_NAMES)
+        rt.tree_index.warm_async()
         initial_finder_tags_json = json.dumps(rt.finder_tags.known_tags(), ensure_ascii=False).replace("</", "<\\/")
         initial_labels_json = json.dumps(vis_label_data, ensure_ascii=False).replace("</", "<\\/")
         initial_json = json.dumps(initial_items, ensure_ascii=False).replace("</", "<\\/")

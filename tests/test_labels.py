@@ -119,6 +119,29 @@ class LabelStoreUnitTests(unittest.TestCase):
             self.assertEqual(direct, [{"id": "fs:selects", "name": "Selects", "color": 4}])
             self.assertEqual(inherited, [{"id": "fs:red", "name": "Red", "color": 6}])
 
+    def test_root_tree_index_deferred_stat_and_has_media(self) -> None:
+        from mediaserve.labels import FinderTagCache
+        from mediaserve.tree_index import RootTreeIndex
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "WithMedia" / "Sub").mkdir(parents=True)
+            (root / "EmptyDir").mkdir()
+            (root / "WithMedia" / "Sub" / "pic.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+            (root / "EmptyDir" / "readme.txt").write_text("hi")
+
+            idx = RootTreeIndex(root, FinderTagCache(root), frozenset())
+            snap = idx.get_snapshot()
+            by_path = {e.path: e for e in snap}
+            self.assertTrue(by_path["/WithMedia"].has_media)
+            self.assertTrue(by_path["/WithMedia/Sub"].has_media)
+            self.assertFalse(by_path["/EmptyDir"].has_media)
+            # Deferred stat: none of the entries were stat()'d during scan
+            self.assertFalse(by_path["/WithMedia/Sub/pic.jpg"].stat_loaded)
+            self.assertTrue(by_path["/WithMedia/Sub/pic.jpg"].ensure_stat())
+            self.assertTrue(by_path["/WithMedia/Sub/pic.jpg"].stat_loaded)
+            self.assertEqual(by_path["/WithMedia/Sub/pic.jpg"].size, 4)
+
 
 class LabelsHTTPTests(unittest.TestCase):
     def setUp(self) -> None:
