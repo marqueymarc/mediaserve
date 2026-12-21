@@ -2854,6 +2854,14 @@ function sortList(list) {{
   }});
 }}
 
+function shouldShowCurDirRow() {{
+  if (!CUR_DIR_INFO) return false;
+  if (!(allTypes || selectedTypes.has('folders'))) return false;
+  if (filter.value.trim()) return false;
+  if (labelMgr && labelMgr.getActiveLabels().length > 0) return false;
+  return true;
+}}
+
 function renderParentPrefix() {{
   if (PARENT_HREF && !recursive) {{
     rowsBody.insertAdjacentHTML('beforeend',
@@ -2863,7 +2871,7 @@ function renderParentPrefix() {{
       '<a class="card" data-name=".." href="' + escHtml(PARENT_HREF) + '"><div class="cthumb is-icon">↩</div><span class="ctitle">Parent directory</span></a>'
     );
   }}
-  if (CUR_DIR_INFO && (allTypes || selectedTypes.has('folders'))) {{
+  if (shouldShowCurDirRow()) {{
     const cp = CUR_DIR_INFO.path;
     const cn = CUR_DIR_INFO.name;
     const isHid = Boolean(CUR_DIR_INFO.is_hidden);
@@ -2921,7 +2929,7 @@ function appendBatch() {{
       : '';
     const hidBadge = it.is_hidden ? '<span class="hid-tag">🔒 Private</span>' : '';
     let subSpan = '';
-    const hasTopFolder = Boolean(CUR_DIR_INFO && (allTypes || selectedTypes.has('folders')));
+    const hasTopFolder = shouldShowCurDirRow();
     let depth = hasTopFolder ? 1 : 0;
     if (recursive && it.rel.includes('/')) {{
       const subDir = it.rel.slice(0, it.rel.lastIndexOf('/'));

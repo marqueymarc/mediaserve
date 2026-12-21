@@ -855,6 +855,8 @@ def matches_search_ast(
         v = ast.value
         if f is None:
             rel = str(item.get("rel", "")).lower()
+            if item.get("is_dir"):
+                rel += "/"
             if v in rel:
                 return True
             for lid in eff_label_ids:
@@ -879,7 +881,10 @@ def matches_search_ast(
                 return kind == "dir" or bool(item.get("is_dir"))
             return kind == v
         if f in ("path", "in"):
-            return v in str(item.get("path", "")).lower()
+            p = str(item.get("path", "")).lower()
+            if item.get("is_dir"):
+                p += "/"
+            return v in p
         if f == "is":
             if v == "hidden":
                 return bool(unlocked and item.get("is_hidden"))

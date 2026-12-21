@@ -287,7 +287,8 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
         const f = node.field;
         const v = node.value;
         if (!f) {
-          if (String(item.rel || '').toLowerCase().includes(v)) return true;
+          const rel = String(item.rel || '').toLowerCase() + (item.is_dir ? '/' : '');
+          if (rel.includes(v)) return true;
           for (const lid of eff) {
             const fn = foldedById.get(lid) || (fsTagsById.get(lid) ? foldName(fsTagsById.get(lid).name) : '');
             if (fn && fn.includes(v)) return true;
@@ -307,7 +308,10 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
           if (['folder', 'folders', 'dir', 'dirs'].includes(v)) return kind === 'dir' || Boolean(item.is_dir);
           return kind === v;
         }
-        if (f === 'path' || f === 'in') return String(item.path || '').toLowerCase().includes(v);
+        if (f === 'path' || f === 'in') {
+          const p = String(item.path || '').toLowerCase() + (item.is_dir ? '/' : '');
+          return p.includes(v);
+        }
         if (f === 'is') {
           if (v === 'hidden') return Boolean(UNLOCKED && item.is_hidden);
           if (v === 'visible') return !item.is_hidden;
