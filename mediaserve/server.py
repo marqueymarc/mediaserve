@@ -3490,14 +3490,17 @@ function selectRowByPath(itemPath, scrollIntoView = false) {{
     match.classList.add('selected');
     if (scrollIntoView) {{
       const r = match.getBoundingClientRect();
-      const topPad = (topChrome && !topChrome.classList.contains('nav-hidden'))
+      // Reserve full sticky header height when scrolling up, since upward scroll reveals #top-chrome
+      const fullChromeH = topChrome ? topChrome.offsetHeight : 0;
+      const curTopPad = (topChrome && !topChrome.classList.contains('nav-hidden'))
         ? Math.max(12, topChrome.getBoundingClientRect().bottom + 10)
         : 12;
+      const upTopPad = Math.max(curTopPad, fullChromeH + 12);
       const bottomPad = window.innerHeight - 16;
-      if (r.top < topPad) {{
-        window.scrollTo({{top: Math.max(0, window.scrollY + r.top - topPad), behavior: 'smooth'}});
+      if (r.top < curTopPad) {{
+        window.scrollTo({{top: Math.max(0, window.scrollY + r.top - upTopPad), behavior: 'instant'}});
       }} else if (r.bottom > bottomPad) {{
-        window.scrollTo({{top: Math.max(0, window.scrollY + r.bottom - bottomPad), behavior: 'smooth'}});
+        window.scrollTo({{top: Math.max(0, window.scrollY + r.bottom - bottomPad), behavior: 'instant'}});
       }}
     }}
   }}
@@ -5053,6 +5056,10 @@ document.addEventListener('keydown', (e) => {{
       return;
     }}
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {{
+      if (!selectedPath) {{
+        const hoveredTr = rowsBody.querySelector('tr[data-item-path]:hover');
+        if (hoveredTr) selectedPath = hoveredTr.dataset.itemPath || '';
+      }}
       const curIdx = selectedPath ? activeItems.findIndex((it) => it.path === selectedPath) : -1;
       const curItem = curIdx >= 0 ? activeItems[curIdx] : null;
       if (e.key === 'ArrowRight') {{

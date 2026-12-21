@@ -663,6 +663,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
   if (labelFilterSel) {
     labelFilterSel.addEventListener('change', () => {
       if (labelFilterSel.value) addFilterLabel(labelFilterSel.value);
+      labelFilterSel.blur();
     });
   }
   if (openMgrBtn) openMgrBtn.addEventListener('click', openManagerDialog);
