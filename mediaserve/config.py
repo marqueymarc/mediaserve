@@ -103,6 +103,7 @@ class RootConfig:
     path: str
     cache_mode: str = "on_root"  # "on_root" | "ephemeral" | "local"
     thumbs_enabled: bool = True
+    video_autoplay: bool = True
     show_hidden_default: bool = False
     unlisted: bool = False
     allowed_users: list[str] = field(default_factory=list)
@@ -138,6 +139,7 @@ class RootConfig:
             "path": self.path,
             "cache_mode": self.cache_mode,
             "thumbs_enabled": self.thumbs_enabled,
+            "video_autoplay": self.video_autoplay,
             "show_hidden_default": self.show_hidden_default,
             "mount": self.mount.to_dict(),
         }
@@ -165,6 +167,7 @@ class RootConfig:
             path=str(data.get("path", "")),
             cache_mode=str(data.get("cache_mode", "on_root")),
             thumbs_enabled=bool(data.get("thumbs_enabled", True)),
+            video_autoplay=bool(data.get("video_autoplay", True)),
             show_hidden_default=bool(data.get("show_hidden_default", False)),
             unlisted=bool(data.get("unlisted", False)),
             allowed_users=list(users or []),

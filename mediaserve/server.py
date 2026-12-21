@@ -1783,7 +1783,7 @@ if (_isStandalonePwa) {{
             if target is None or not target.is_file():
                 self._send_bytes(404, "text/plain; charset=utf-8", b"Not found\n", head_only=head_only)
                 return
-            self._serve_player(target, rel_p, prefix, head_only)
+            self._serve_player(target, rel_p, prefix, head_only, autoplay=rt.config.video_autoplay)
             return
 
         if self._is_path_blocked(rt, sub_path):
@@ -2651,6 +2651,7 @@ const SHOW_HIDDEN = {json.dumps(show_hidden)};
 const PREFIX = {json.dumps(prefix)};
 const LS_PREFIX = {json.dumps(ls_prefix)};
 const CAN_HIDE = {json.dumps(can_hide_items)};
+const VIDEO_AUTOPLAY = {json.dumps(rt.config.video_autoplay)};
 const HAS_PASSCODE = {json.dumps(has_passcode)};
 const UNLOCKED = {json.dumps(unlocked)};
 const BATCH = 80;
@@ -4176,7 +4177,7 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
     lbVid.hidden = false;
     syncModeUi();
     showLbChrome(false);
-    lbVid.play().catch(() => {{}});
+    if (VIDEO_AUTOPLAY) lbVid.play().catch(() => {{}});
   }} else if (item.kind === 'legacy-video') {{
     lb.classList.add('video-active');
     lbTrack.hidden = true;
@@ -4196,7 +4197,7 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
       lbVid.hidden = false;
       syncModeUi();
       showLbChrome(false);
-      lbVid.play().catch(() => {{}});
+      if (VIDEO_AUTOPLAY) lbVid.play().catch(() => {{}});
     }} catch (err) {{
       if (seq !== lbLoadSeq || lb.hidden) return;
       lbMsg.textContent = 'Could not play in browser: ' + err.message + ' — use Download above.';
@@ -5315,7 +5316,7 @@ if (unmountBtn) {{
 """
         self._send_bytes(200, "text/html; charset=utf-8", page.encode("utf-8"), head_only=head_only)
 
-    def _serve_player(self, path: Path, rel_p: str, prefix: str, head_only: bool) -> None:
+    def _serve_player(self, path: Path, rel_p: str, prefix: str, head_only: bool, autoplay: bool = True) -> None:
         norm_rel = "/" + posixpath.normpath("/" + unquote(rel_p)).lstrip("/")
         parent_rel = posixpath.dirname(norm_rel)
         if not parent_rel.endswith("/"):
@@ -5360,12 +5361,13 @@ video[hidden]{{display:none}}
 </header>
 <main>
 <p id="status" role="status" aria-live="polite">Preparing H.264 stream (first play transcodes on the fly)…</p>
-<video id="player" controls autoplay playsinline hidden></video>
+<video id="player" controls {"autoplay " if autoplay else ""}playsinline hidden></video>
 </main>
 <script>
 'use strict';
 const status = document.getElementById('status');
 const player = document.getElementById('player');
+const AUTOPLAY = {json.dumps(autoplay)};
 fetch({json.dumps(prepare_url)}, {{cache: 'no-store'}})
   .then(async (r) => {{
     const data = await r.json().catch(() => ({{}}));
@@ -5373,7 +5375,7 @@ fetch({json.dumps(prepare_url)}, {{cache: 'no-store'}})
     status.hidden = true;
     player.src = data.stream;
     player.hidden = false;
-    player.play().catch(() => {{}});
+    if (AUTOPLAY) player.play().catch(() => {{}});
   }})
   .catch((err) => {{
     status.textContent = 'Could not play in browser: ' + err.message + ' — use Download original above.';

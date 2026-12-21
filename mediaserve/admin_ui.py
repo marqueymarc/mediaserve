@@ -145,6 +145,7 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 
 <div class="checks">
 <label><input type="checkbox" id="f-thumbs" checked> Thumbnails</label>
+<label><input type="checkbox" id="f-autoplay" checked> Autoplay videos</label>
 <label><input type="checkbox" id="f-hidden"> Show dotfiles by default</label>
 <label><input type="checkbox" id="f-unlisted"> Unlisted (hide from Roots list)</label>
 </div>
@@ -269,6 +270,7 @@ const fHostRel = document.getElementById('f-host-rel');
 const fVolUuid = document.getElementById('f-vol-uuid');
 const fUsers = document.getElementById('f-users');
 const fThumbs = document.getElementById('f-thumbs');
+const fAutoplay = document.getElementById('f-autoplay');
 const fHidden = document.getElementById('f-hidden');
 const fUnlisted = document.getElementById('f-unlisted');
 const pwStateEl = document.getElementById('pw-state');
@@ -318,6 +320,7 @@ function fillForm(r) {{
   fVolUuid.value = (r.mount && r.mount.volume_uuid) || '';
   fUsers.value = (r.allowed_users || []).join(', ');
   fThumbs.checked = r.thumbs_enabled !== false;
+  fAutoplay.checked = r.video_autoplay !== false;
   fHidden.checked = Boolean(r.show_hidden_default);
   fUnlisted.checked = Boolean(r.unlisted);
   const hasPw = Boolean(r.has_passcode);
@@ -362,6 +365,7 @@ function fillForm(r) {{
 function clearForm() {{
   form.reset();
   fThumbs.checked = true;
+  fAutoplay.checked = true;
   fUnlisted.checked = false;
   fCacheMode.value = 'on_root';
   fMountType.value = 'local';
@@ -527,6 +531,7 @@ form.addEventListener('submit', async (e) => {{
     path: fPath.value.trim(),
     cache_mode: fCacheMode.value,
     thumbs_enabled: fThumbs.checked,
+    video_autoplay: fAutoplay.checked,
     show_hidden_default: fHidden.checked,
     unlisted: fUnlisted.checked,
     allowed_users: fUsers.value.split(',').map((s) => s.trim()).filter(Boolean),
