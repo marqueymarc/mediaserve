@@ -9,12 +9,15 @@ Modeled on Room 2D's shared labels architecture:
 """
 from __future__ import annotations
 
+import ctypes
 import errno
 import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import re
+import sys
 import threading
 import unicodedata
 import uuid
@@ -29,6 +32,145 @@ FAVORITES_ID = "favorites"
 FAVORITES_NAME = "Favorites"
 MAX_LABEL_BYTES = 10 * 1024 * 1024
 LABEL_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,100}$")
+
+# macOS Finder tag color index -> canonical name
+FINDER_COLOR_NAMES: dict[int, str] = {
+    1: "Gray",
+    2: "Green",
+    3: "Purple",
+    4: "Blue",
+    5: "Yellow",
+    6: "Red",
+    7: "Orange",
+}
+_XATTR_USER_TAGS = b"com.apple.metadata:_kMDItemUserTags"
+_XATTR_FINDER_INFO = b"com.apple.FinderInfo"
+_LIBC = None
+if sys.platform == "darwin":
+    try:
+        _LIBC = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        _LIBC.getxattr.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_int,
+        ]
+        _LIBC.getxattr.restype = ctypes.c_ssize_t
+    except Exception:
+        _LIBC = None
+
+
+def _getxattr_bytes(path_bytes: bytes, attr: bytes) -> bytes | None:
+    if _LIBC is None:
+        return None
+    buf = ctypes.create_string_buffer(4096)
+    n = _LIBC.getxattr(path_bytes, attr, buf, len(buf), 0, 0)
+    if n < 0:
+        err = ctypes.get_errno()
+        if err == errno.ERANGE:
+            need = _LIBC.getxattr(path_bytes, attr, None, 0, 0, 0)
+            if need <= 0 or need > 262144:
+                return None
+            buf = ctypes.create_string_buffer(need)
+            n = _LIBC.getxattr(path_bytes, attr, buf, need, 0, 0)
+            if n < 0:
+                return None
+        else:
+            return None
+    return buf.raw[:n] if n > 0 else None
+
+
+def finder_tag_id(name: str) -> str:
+    return "fs:" + fold_label_name(name)
+
+
+def read_finder_tags(path: Path | str) -> list[dict[str, Any]]:
+    """Read macOS Finder tags (name + color index 0-7) from xattrs. Fast (~2us) & safe."""
+    if _LIBC is None:
+        return []
+    try:
+        pbytes = os.fsencode(str(path))
+    except Exception:
+        return []
+    raw = _getxattr_bytes(pbytes, _XATTR_USER_TAGS)
+    tags: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if raw:
+        try:
+            parsed = plistlib.loads(raw)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, list):
+            for entry in parsed:
+                if not isinstance(entry, str) or not entry.strip():
+                    continue
+                if "\n" in entry:
+                    name_part, col_part = entry.rsplit("\n", 1)
+                    try:
+                        color_idx = int(col_part.strip())
+                        if not (0 <= color_idx <= 7):
+                            color_idx = 0
+                    except ValueError:
+                        name_part = entry
+                        color_idx = 0
+                else:
+                    name_part = entry
+                    color_idx = 0
+                clean_name = " ".join(name_part.split())
+                if not clean_name:
+                    continue
+                tid = finder_tag_id(clean_name)
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                tags.append({"id": tid, "name": clean_name, "color": color_idx})
+            return tags
+    # Fallback: legacy FinderInfo 3-bit color label (bytes 8..9, mask 0x000E)
+    finfo = _getxattr_bytes(pbytes, _XATTR_FINDER_INFO)
+    if finfo and len(finfo) >= 10:
+        flags = (finfo[8] << 8) | finfo[9]
+        col = (flags >> 1) & 0x07
+        if col in FINDER_COLOR_NAMES:
+            cname = FINDER_COLOR_NAMES[col]
+            tags.append({"id": finder_tag_id(cname), "name": cname, "color": col})
+    return tags
+
+
+def read_finder_tags_with_inheritance(
+    full_path: Path,
+    root_real: str,
+    dir_cache: dict[str, list[dict[str, Any]]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (direct_finder_tags, inherited_finder_tags) walking up to root_real."""
+    if _LIBC is None:
+        return [], []
+    cache = dir_cache if dir_cache is not None else {}
+    direct = read_finder_tags(full_path)
+    direct_ids = {t["id"] for t in direct}
+    inherited: list[dict[str, Any]] = []
+    seen_inh: set[str] = set()
+    try:
+        cur = os.path.dirname(os.path.realpath(str(full_path)))
+    except OSError:
+        return direct, []
+    root_norm = os.path.realpath(root_real)
+    # Walk ancestors strictly inside root_norm (and include root_norm itself if tagged)
+    while cur and (cur == root_norm or cur.startswith(root_norm + os.sep)):
+        if cur not in cache:
+            cache[cur] = read_finder_tags(cur)
+        for t in cache[cur]:
+            if t["id"] not in direct_ids and t["id"] not in seen_inh:
+                seen_inh.add(t["id"])
+                inherited.append(t)
+        if cur == root_norm:
+            break
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return direct, inherited
 
 
 class PreconditionFailedError(Exception):
@@ -181,10 +323,18 @@ class LabelIndex:
         direct, inherited = self.effective_for_path(item_path)
         return set(direct) | set(inherited)
 
+    def register_finder_tags(self, tags: list[dict[str, Any]]) -> None:
+        for t in tags:
+            tid = t["id"]
+            if tid not in self.folded_name_by_id:
+                self.folded_name_by_id[tid] = fold_label_name(t["name"])
+
     def matches_label_query(self, query_val: str, eff_ids: set[str]) -> bool:
         q = fold_label_name(query_val)
         if not q:
             return False
+        if q.startswith("fs:"):
+            return q in eff_ids
         if q in ("fav", "favorite", "favorites"):
             return FAVORITES_ID in eff_ids
         for lid in eff_ids:

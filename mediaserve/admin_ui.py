@@ -47,6 +47,17 @@ h1{{margin:0;font-size:1.45rem;letter-spacing:-.02em}}
 .notice{{background:var(--warn-bg);border:1px solid var(--warn-border);border-radius:6px;padding:.7rem .95rem;margin-bottom:1.1rem;font-size:.86rem}}
 .notice code{{background:var(--paper);padding:.1rem .32rem;border-radius:3px}}
 .grid2{{display:grid;grid-template-columns:1.25fr 1fr;gap:1.25rem;align-items:start}}
+.crib-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem;margin-top:.6rem}}
+.crib-col h3{{margin:0 0 .35rem;font-size:.82rem;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}}
+.crib-list{{list-style:none;margin:0;padding:0;display:grid;gap:.28rem;font-size:.84rem}}
+.crib-list li{{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;padding:.18rem 0;border-bottom:1px solid var(--line)}}
+.crib-list li:last-child{{border-bottom:0}}
+kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:4px;white-space:nowrap}}
+.pref-row{{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:.45rem}}
+.theme-pills{{display:inline-flex;border:1px solid var(--border);border-radius:4px;overflow:hidden;background:var(--paper)}}
+.theme-pills button{{border:0;background:transparent;color:var(--muted);padding:.3rem .75rem;font-size:.84rem;cursor:pointer}}
+.theme-pills button + button{{border-left:1px solid var(--border)}}
+.theme-pills button[aria-pressed="true"]{{background:var(--accent);color:#fff;font-weight:600}}
 @media(max-width:820px){{.grid2{{grid-template-columns:1fr}}}}
 .panel{{background:var(--field);border:1px solid var(--line);border-radius:6px;padding:1rem 1.15rem}}
 .panel h2{{margin:0 0 .8rem;font-size:1.05rem;border-bottom:1px solid var(--line);padding-bottom:.45rem}}
@@ -183,6 +194,46 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 </form>
 </section>
 </div>
+<section class="panel" style="margin-top:1.25rem">
+<h2>Appearance &amp; Keyboard Shortcuts</h2>
+<div class="pref-row">
+<span style="font-size:.86rem;font-weight:600">Theme</span>
+<div id="admin-theme-pills" class="theme-pills" role="group" aria-label="Color theme">
+<button type="button" data-theme-val="auto" aria-pressed="true">◐ System</button>
+<button type="button" data-theme-val="light" aria-pressed="false">☀ Light</button>
+<button type="button" data-theme-val="dark" aria-pressed="false">☾ Dark</button>
+</div>
+<span class="sub" style="margin:0">Dotfile visibility is configured per root above (<em>Show dotfiles by default</em>).</span>
+</div>
+<div class="crib-grid">
+<div class="crib-col">
+<h3>List &amp; Gallery</h3>
+<ul class="crib-list">
+<li><span>Move selection</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></li>
+<li><span>Open item / folder</span><span><kbd>Enter</kbd></span></li>
+<li><span>Expand / enter folder</span><span><kbd>→</kbd></span></li>
+<li><span>Collapse / parent folder</span><span><kbd>←</kbd></span></li>
+<li><span>Focus search</span><span><kbd>/</kbd></span></li>
+<li><span>Lock / unlock private</span><span><kbd>Shift+L</kbd></span></li>
+<li><span>Shortcuts popup</span><span><kbd>?</kbd></span></li>
+</ul>
+</div>
+<div class="crib-col">
+<h3>Image &amp; Video Viewer</h3>
+<ul class="crib-list">
+<li><span>Previous / next</span><span><kbd>←</kbd> <kbd>→</kbd></span></li>
+<li><span>Slideshow play / pause</span><span><kbd>Space</kbd></span></li>
+<li><span>Faster / slower slide</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></li>
+<li><span>Ken Burns (Off / KB / KB+)</span><span><kbd>K</kbd></span></li>
+<li><span>Toggle Favorite</span><span><kbd>S</kbd></span></li>
+<li><span>Edit Labels popover</span><span><kbd>L</kbd></span></li>
+<li><span>Fullscreen</span><span><kbd>F</kbd></span></li>
+<li><span>Zoom / reset</span><span><kbd>Z</kbd> <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></span></li>
+<li><span>Close viewer / popup</span><span><kbd>Esc</kbd></span></li>
+</ul>
+</div>
+</div>
+</section>
 </main>
 <script>
 'use strict';
@@ -262,7 +313,7 @@ function fillForm(r) {{
   if (hasPw) {{
     hiddenListBox.textContent = hCount
       ? (hCount + ' hidden item' + (hCount === 1 ? '' : 's') + ' (protected by passcode — unlock with 🔒 in the browse view to view or unhide).')
-      : 'No hidden items yet. Unlock with 🔒 in the browse view and click 🙈 on any item or folder.';
+      : 'No hidden items yet. Unlock with 🔒 in the browse view and click 🔓 on any item or folder.';
   }} else if (hps.length) {{
     hiddenListBox.innerHTML = '<div><strong>Hidden in MediaServe (' + hps.length + '):</strong></div>' +
       hps.map((hp) =>
@@ -554,24 +605,50 @@ if (dockToggle) {{
 }}
 
 const themeBtn = document.getElementById('theme-btn');
-function syncThemeBtn() {{
-  const cur = document.documentElement.dataset.theme || 'auto';
-  themeBtn.textContent = cur === 'light' ? '☀ Light' : (cur === 'dark' ? '☾ Dark' : '◐ System');
-  themeBtn.title = 'Theme: ' + cur + ' (click to cycle System / Light / Dark)';
-}}
-themeBtn.addEventListener('click', () => {{
-  const cur = document.documentElement.dataset.theme || 'auto';
-  const next = cur === 'auto' ? 'light' : (cur === 'light' ? 'dark' : 'auto');
-  if (next === 'auto') {{
+const themePills = [...document.querySelectorAll('#admin-theme-pills button[data-theme-val]')];
+function applyAdminTheme(val) {{
+  if (val === 'auto') {{
     delete document.documentElement.dataset.theme;
     try {{ localStorage.removeItem('ms.theme'); }} catch {{}}
   }} else {{
-    document.documentElement.dataset.theme = next;
-    try {{ localStorage.setItem('ms.theme', next); }} catch {{}}
+    document.documentElement.dataset.theme = val;
+    try {{ localStorage.setItem('ms.theme', val); }} catch {{}}
   }}
   syncThemeBtn();
-}});
+}}
+function syncThemeBtn() {{
+  const cur = document.documentElement.dataset.theme || 'auto';
+  if (themeBtn) {{
+    themeBtn.textContent = cur === 'light' ? '☀ Light' : (cur === 'dark' ? '☾ Dark' : '◐ System');
+    themeBtn.title = 'Theme: ' + cur + ' (click to cycle System / Light / Dark)';
+  }}
+  for (const b of themePills) {{
+    b.setAttribute('aria-pressed', String(b.dataset.themeVal === cur));
+  }}
+}}
+if (themeBtn) {{
+  themeBtn.addEventListener('click', () => {{
+    const cur = document.documentElement.dataset.theme || 'auto';
+    applyAdminTheme(cur === 'auto' ? 'light' : (cur === 'light' ? 'dark' : 'auto'));
+  }});
+}}
+for (const b of themePills) {{
+  b.addEventListener('click', () => applyAdminTheme(b.dataset.themeVal || 'auto'));
+}}
 syncThemeBtn();
+
+const _isStandalonePwa = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+if (_isStandalonePwa) {{
+  document.addEventListener('click', (e) => {{
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
+    if (!a || a.target === '_blank' || a.hasAttribute('download')) return;
+    const u = new URL(a.href, location.href);
+    if (u.origin !== location.origin) return;
+    e.preventDefault();
+    location.assign(u.href);
+  }});
+}}
 
 loadRoots();
 </script>

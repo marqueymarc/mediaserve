@@ -1,7 +1,10 @@
 """Unit and HTTP integration tests for on-root labels, folder inheritance, and structured search."""
 from __future__ import annotations
 
+import ctypes
 import json
+import plistlib
+import sys
 import tempfile
 import threading
 import unittest
@@ -92,6 +95,29 @@ class LabelStoreUnitTests(unittest.TestCase):
         self.assertFalse(matches_search_ast(parse_search_query("is:fav"), item_vid, eff_vid, idx, unlocked=False))
         self.assertTrue(matches_search_ast(parse_search_query("is:unlabeled"), item_plain, eff_plain, idx, unlocked=False))
         self.assertFalse(matches_search_ast(parse_search_query("is:unlabeled"), item_img, eff_img, idx, unlocked=False))
+
+    def test_macos_finder_tag_inheritance(self) -> None:
+        if sys.platform != "darwin":
+            return
+        from mediaserve.labels import read_finder_tags_with_inheritance
+
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        libc.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+        libc.setxattr.restype = ctypes.c_int
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            folder = root / "Shoot"
+            folder.mkdir()
+            img = folder / "pic.jpg"
+            img.write_bytes(b"\xff\xd8\xff\xd9")
+            raw_folder = plistlib.dumps(["Red\n6"], fmt=plistlib.FMT_BINARY)
+            raw_file = plistlib.dumps(["Selects\n4"], fmt=plistlib.FMT_BINARY)
+            self.assertEqual(libc.setxattr(str(folder).encode(), b"com.apple.metadata:_kMDItemUserTags", raw_folder, len(raw_folder), 0, 0), 0)
+            self.assertEqual(libc.setxattr(str(img).encode(), b"com.apple.metadata:_kMDItemUserTags", raw_file, len(raw_file), 0, 0), 0)
+
+            direct, inherited = read_finder_tags_with_inheritance(img, str(root))
+            self.assertEqual(direct, [{"id": "fs:selects", "name": "Selects", "color": 4}])
+            self.assertEqual(inherited, [{"id": "fs:red", "name": "Red", "color": 6}])
 
 
 class LabelsHTTPTests(unittest.TestCase):

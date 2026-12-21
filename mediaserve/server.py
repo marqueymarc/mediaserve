@@ -46,6 +46,7 @@ from .labels import (
     filter_labels_for_visibility,
     matches_search_ast,
     parse_search_query,
+    read_finder_tags_with_inheritance,
 )
 from .mounts import MountProvider, create_mount_provider, inspect_path
 from .privacy import (
@@ -1658,6 +1659,7 @@ if (_isStandalonePwa) {{
         _, raw_label_data, _ = rt.labels.get()
         vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
         label_index = LabelIndex(vis_label_data)
+        fs_tag_cache: dict[str, list[dict[str, Any]]] = {}
         hidden_paths = rt.config.hidden_paths
         hide_empty_dirs = self.server.config.hide_empty_media_dirs
         root_real = os.path.realpath(str(rt.mount.mount_point))
@@ -1737,7 +1739,10 @@ if (_isStandalonePwa) {{
                         continue
                 rel_from_root = "/" + rel_from_root_clean
                 direct_lbls, inherited_lbls = label_index.effective_for_path(rel_from_root)
-                eff_lbl_set = set(direct_lbls) | set(inherited_lbls)
+                fs_direct, fs_inherited = read_finder_tags_with_inheritance(full, root_real, fs_tag_cache)
+                if fs_direct or fs_inherited:
+                    label_index.register_finder_tags(fs_direct + fs_inherited)
+                eff_lbl_set = set(direct_lbls) | set(inherited_lbls) | {t["id"] for t in fs_direct} | {t["id"] for t in fs_inherited}
                 if req_labels:
                     if label_mode == "any":
                         if not any(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
@@ -1778,6 +1783,8 @@ if (_isStandalonePwa) {{
                     "is_hidden": item_hidden,
                     "labels": direct_lbls,
                     "inherited_labels": inherited_lbls,
+                    "fs_tags": fs_direct,
+                    "fs_inherited_tags": fs_inherited,
                     "icon": icon_for(name, is_dir),
                     "_real": os.path.realpath(str(full)) if is_dir else "",
                 })
@@ -1955,6 +1962,7 @@ if (_isStandalonePwa) {{
             parent_href = prefix + ("/".join(quote(p, safe="") for p in parent_parts) + "/" if parent_parts else "")
 
         initial_items = []
+        fs_dir_cache: dict[str, list[dict[str, Any]]] = {}
         for e in entries:
             name = e["name"]
             is_dir = e["is_dir"]
@@ -1967,6 +1975,7 @@ if (_isStandalonePwa) {{
                 )
             )
             rel_from_root = "/" + (f"{decoded_rel}/{name}" if decoded_rel else name)
+            fs_direct, fs_inherited = read_finder_tags_with_inheritance(directory / name, root_real, fs_dir_cache)
             initial_items.append({
                 "name": name,
                 "rel": name,
@@ -1980,6 +1989,8 @@ if (_isStandalonePwa) {{
                 "has_thumb": rt.config.thumbs_enabled and (not is_dir) and (ext in ALL_THUMB_EXTS),
                 "needs_view": (not is_dir) and (ext in CONVERT_IMAGE_EXTS),
                 "is_hidden": bool(e.get("is_hidden")),
+                "fs_tags": fs_direct,
+                "fs_inherited_tags": fs_inherited,
                 "icon": icon_for(name, is_dir),
             })
 
@@ -2006,14 +2017,13 @@ if (_isStandalonePwa) {{
             )
         )
         local_nav_html = (
-            f'<a class="btn" href="{html.escape(ap)}/?roots=1" title="Switch roots">⊞ Roots</a>'
-            f'<a class="btn" href="{html.escape(ap)}/_admin" title="MediaServe Admin">⚙ Admin</a>'
+            f'<a class="btn" href="{html.escape(ap)}/_admin" title="MediaServe Admin, Roots &amp; Settings">⚙ Admin</a>'
             if can_admin
             else ""
         )
         hidden_only_btn_html = (
             '<button id="hidden-only-btn" class="btn" type="button" aria-pressed="false" '
-            'title="Show only hidden items (or type is:hidden)">🙈 Hidden</button>'
+            'title="Show only private/hidden items (or type is:hidden)">🔒 Private</button>'
             if unlocked
             else ""
         )
@@ -2195,16 +2205,24 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .search-tips-grid{{display:flex;flex-wrap:wrap;gap:.35rem .5rem;margin-top:.35rem;align-items:center}}
 .search-tip-chip{{font:12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:4px;padding:.18rem .48rem;cursor:pointer}}
 .search-tip-chip:hover{{border-color:var(--accent);color:var(--accent)}}
-.item-labels{{display:inline-flex;flex-wrap:wrap;gap:.25rem;margin-left:.45rem;vertical-align:middle}}
-.card .item-labels{{margin-left:0;margin-top:.15rem}}
-.lbl-pill{{font:inherit;font-size:.7rem;line-height:1.25;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:999px;padding:.05rem .42rem;cursor:pointer;text-decoration:none}}
+.item-labels{{display:flex;flex-wrap:wrap;gap:.28rem;margin-top:.28rem}}
+.card .item-labels{{margin-top:.22rem}}
+.lbl-pill{{display:inline-flex;align-items:center;gap:.22rem;font:inherit;font-size:.74rem;line-height:1.25;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:999px;padding:.08rem .46rem;cursor:pointer;text-decoration:none}}
 .lbl-pill:hover{{border-color:var(--accent);color:var(--accent)}}
 .lbl-pill.fav{{border-color:var(--accent);color:var(--accent)}}
-.lbl-pill.inherited{{border-style:dashed;opacity:.78}}
-button.fav-act,button.lbl-act{{text-decoration:none;color:var(--muted);padding:.18rem .32rem;border-radius:4px;background:none;border:0;cursor:pointer;font:inherit;font-size:.95rem;line-height:1}}
+.lbl-pill.inherited{{border-style:dashed;opacity:.8}}
+.lbl-pill-name{{background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer;line-height:1.25}}
+.lbl-pill-x{{background:none;border:0;color:var(--muted);font:600 .85rem/1 system-ui,sans-serif;padding:0 .12rem 0 .18rem;margin-right:-.16rem;cursor:pointer;border-radius:999px}}
+.lbl-pill-x:hover{{color:var(--accent);background:rgba(135,58,48,.14)}}
+.fs-dot{{display:inline-block;width:.55rem;height:.55rem;border-radius:999px;background:#8e8e93;flex:none;vertical-align:middle;margin-right:.18rem}}
+.fs-dot.c-1{{background:#8e8e93}}.fs-dot.c-2{{background:#34c759}}.fs-dot.c-3{{background:#af52de}}.fs-dot.c-4{{background:#007aff}}.fs-dot.c-5{{background:#ffcc00}}.fs-dot.c-6{{background:#ff3b30}}.fs-dot.c-7{{background:#ff9500}}
+.act-grp{{display:inline-flex;align-items:center;justify-content:flex-end;gap:.2rem}}
+button.fav-act,button.lbl-act,button.hide-act,a.dl{{display:inline-grid;place-items:center;text-decoration:none;color:var(--muted);min-width:2.15rem;min-height:2.15rem;padding:0;border-radius:6px;background:transparent;border:1px solid transparent;cursor:pointer;font:inherit;font-size:1.15rem;line-height:1;transition:background .12s ease,border-color .12s ease,color .12s ease}}
 button.fav-act[aria-pressed="true"]{{color:var(--accent)}}
-button.fav-act:hover,button.lbl-act:hover{{color:var(--accent);background:var(--hover)}}
-td.act,th.act{{width:7.2rem}}
+button.hide-act[data-currently-hidden="1"]{{color:var(--accent)}}
+button.fav-act:hover,button.lbl-act:hover,button.hide-act:hover,a.dl:hover{{color:var(--accent);background:var(--hover);border-color:var(--line)}}
+@media(pointer:coarse){{button.fav-act,button.lbl-act,button.hide-act,a.dl{{min-width:2.55rem;min-height:2.55rem;font-size:1.3rem}}.lbl-pill{{font-size:.8rem;padding:.14rem .52rem}}.lbl-pill-x{{font-size:1rem;padding:.05rem .22rem}}}}
+td.act,th.act{{width:9.5rem}}
 .card-fav-badge{{position:absolute;top:5px;right:5px;z-index:2;background:rgba(18,16,14,.76);color:#ffd86b;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:.05rem .36rem;font-size:.76rem;line-height:1.2;pointer-events:none}}
 dialog.lbl-dlg{{width:min(100% - 1.5rem,30rem);max-height:80vh;overflow:auto;background:var(--field);color:var(--ink);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:6px;padding:1.1rem 1.25rem}}
 dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
@@ -2221,6 +2239,12 @@ dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
 .mgr-lbl-row input{{flex:1 1 8rem;min-width:0;font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--border);border-radius:4px;padding:.28rem .5rem}}
 .mgr-lbl-cnt{{font-size:.8rem;color:var(--muted);white-space:nowrap}}
 .lbl-backup-row{{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.9rem;padding-top:.75rem;border-top:1px solid var(--line);align-items:center}}
+.crib-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.85rem;margin-top:.4rem}}
+.crib-col h3{{margin:0 0 .35rem;font-size:.82rem;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}}
+.crib-list{{list-style:none;margin:0;padding:0;display:grid;gap:.28rem;font-size:.84rem}}
+.crib-list li{{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;padding:.18rem 0;border-bottom:1px solid var(--line)}}
+.crib-list li:last-child{{border-bottom:0}}
+kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:4px;white-space:nowrap}}
 @media(max-width:640px){{main{{padding:.85rem .7rem 2.5rem}}th.mtime,td.mtime,th.size,td.size{{display:none}}th,td{{padding:.48rem .45rem}}td.act,th.act{{width:6.2rem}}.lb-nav{{width:2.4rem;height:3.2rem;font-size:1.6rem}}}}
 </style>
 <script>(function(){{try{{var t=localStorage.getItem('ms.theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
@@ -2235,9 +2259,8 @@ dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
 <button id="v-list" type="button" aria-pressed="true">List</button>
 <button id="v-grid" type="button" aria-pressed="false">Grid</button>
 </div>
-<a class="btn" href="{hidden_toggle_href}">{hidden_toggle_label}</a>
 {lock_html}
-<button id="theme-btn" class="btn" type="button" title="Toggle light / dark theme">◐</button>
+<button id="shortcuts-btn" class="btn" type="button" aria-haspopup="dialog" title="Keyboard shortcuts (?)">⌨ Shortcuts</button>
 {local_nav_html}
 {unmount_html}
 </div>
@@ -2324,6 +2347,37 @@ dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
 <label class="btn" style="display:inline-flex;align-items:center;gap:.35rem;cursor:pointer">⬆ Import Backup<input id="mgr-import-labels" type="file" accept="application/json,.json" hidden></label>
 </div>
 </dialog>
+<dialog id="shortcuts-dlg" class="lbl-dlg" aria-labelledby="shortcuts-title">
+<div class="lbl-dlg-hdr"><h2 id="shortcuts-title">Keyboard Shortcuts</h2><button type="button" class="btn" data-close-lbl-dlg>Done</button></div>
+<div class="crib-grid">
+<div class="crib-col">
+<h3>List &amp; Gallery</h3>
+<ul class="crib-list">
+<li><span>Move selection</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></li>
+<li><span>Open item / folder</span><span><kbd>Enter</kbd></span></li>
+<li><span>Expand / enter folder</span><span><kbd>→</kbd></span></li>
+<li><span>Collapse / parent folder</span><span><kbd>←</kbd></span></li>
+<li><span>Focus search</span><span><kbd>/</kbd></span></li>
+<li><span>Lock / unlock private</span><span><kbd>Shift+L</kbd></span></li>
+<li><span>Shortcuts help</span><span><kbd>?</kbd></span></li>
+</ul>
+</div>
+<div class="crib-col">
+<h3>Image &amp; Video Viewer</h3>
+<ul class="crib-list">
+<li><span>Previous / next</span><span><kbd>←</kbd> <kbd>→</kbd></span></li>
+<li><span>Slideshow play / pause</span><span><kbd>Space</kbd></span></li>
+<li><span>Faster / slower slide</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></li>
+<li><span>Ken Burns (Off / KB / KB+)</span><span><kbd>K</kbd></span></li>
+<li><span>Toggle Favorite</span><span><kbd>S</kbd></span></li>
+<li><span>Edit Labels popover</span><span><kbd>L</kbd></span></li>
+<li><span>Fullscreen</span><span><kbd>F</kbd></span></li>
+<li><span>Zoom / reset</span><span><kbd>Z</kbd> <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></span></li>
+<li><span>Close viewer / popup</span><span><kbd>Esc</kbd></span></li>
+</ul>
+</div>
+</div>
+</dialog>
 <div id="lb" class="lb" role="dialog" aria-modal="true" aria-label="Media viewer" hidden>
 <button id="lb-close-top" class="lb-close-top" type="button" aria-label="Close">✕</button>
 <div class="lb-bar">
@@ -2351,7 +2405,7 @@ dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
 </span>
 <button id="lb-kb" type="button" aria-pressed="false" title="Ken Burns motion (K)">KB</button>
 <button id="lb-fav" type="button" aria-pressed="false" title="Toggle Favorite (S)">☆</button>
-<button id="lb-lbl" type="button" title="Edit labels (L)">🏷</button>
+<button id="lb-lbl" type="button" title="Edit labels (L)">🏷 Label</button>
 <button id="lb-fs" type="button" aria-pressed="false" title="Fullscreen (F)">⛶</button>
 <button id="lb-share" type="button" title="Share MediaServe link">⤴ Share</button>
 <a id="lb-raw" target="_blank" rel="noopener">↗ Raw</a>
@@ -2653,9 +2707,9 @@ function appendBatch() {{
       : '<div class="cthumb is-icon">' + it.icon + '</div>';
     const dl = it.is_dir ? '' : '<a class="dl" href="' + escHtml(rawHref) + '?download=1" title="Download">⬇</a>';
     const hideBtn = CAN_HIDE
-      ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(it.path) + '" data-currently-hidden="' + (it.is_hidden ? '1' : '0') + '" title="' + (it.is_hidden ? 'Unhide in MediaServe' : 'Hide in MediaServe') + '">' + (it.is_hidden ? '👁' : '🙈') + '</button>'
+      ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(it.path) + '" data-currently-hidden="' + (it.is_hidden ? '1' : '0') + '" title="' + (it.is_hidden ? 'Private — click to make public' : 'Make private (hide in MediaServe)') + '">' + (it.is_hidden ? '🔒' : '🔓') + '</button>'
       : '';
-    const hidBadge = it.is_hidden ? '<span class="hid-tag">Hidden</span>' : '';
+    const hidBadge = it.is_hidden ? '<span class="hid-tag">🔒 Private</span>' : '';
     let subSpan = '';
     let depth = 0;
     if (recursive && it.rel.includes('/')) {{
@@ -2678,8 +2732,8 @@ function appendBatch() {{
     const cardFav = (labelMgr && labelMgr.isFavorited(it.path)) ? '<span class="card-fav-badge" aria-hidden="true">★</span>' : '';
     const cardMediaWithFav = cardFav ? cardMedia.replace('</div>', cardFav + '</div>') : cardMedia;
     rHtml.push(
-      '<tr' + trAttrCls + ' data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="' + (it.is_dir ? '1' : '0') + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + lblPills + subSpan + '</div></div></td>' +
-      '<td class="size">' + (it.is_dir ? '—' : fmtSize(it.size)) + '</td><td class="mtime">' + escHtml(it.mtime) + '</td><td class="act">' + lblActs + hideBtn + dl + '</td></tr>'
+      '<tr' + trAttrCls + ' data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="' + (it.is_dir ? '1' : '0') + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div class="name-col"><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + subSpan + lblPills + '</div></div></td>' +
+      '<td class="size">' + (it.is_dir ? '—' : fmtSize(it.size)) + '</td><td class="mtime">' + escHtml(it.mtime) + '</td><td class="act"><span class="act-grp">' + lblActs + hideBtn + dl + '</span></td></tr>'
     );
     cHtml.push(
       '<a class="' + cardCls + '" data-item-path="' + escHtml(it.path) + '" data-name="' + escHtml(it.rel.toLowerCase()) + '" href="' + escHtml(href) + '"' + mAttr + ' title="' + escHtml(it.rel) + '">' +
@@ -2852,6 +2906,7 @@ async function refreshList(preserveAnchor = false) {{
     const data = await resp.json();
     isTruncated = Boolean(data.truncated);
     rawItems = data.results || [];
+    if (labelMgr) labelMgr.registerItemsFinderTags(rawItems);
     applyCollapseFilter();
     if (preserveAnchor && anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
   }} catch (err) {{
@@ -2981,6 +3036,7 @@ if (typeof window.createMediaServeLabels === 'function') {{
       refreshList(true);
     }},
   }});
+  labelMgr.registerItemsFinderTags(INITIAL_ITEMS);
 }}
 
 // Sticky auto-hiding gallery header (headroom pattern)
@@ -3380,18 +3436,37 @@ function syncLbLabelsUi() {{
     lbFav.title = dirFav ? 'Remove from Favorites (S)' : (fav ? 'Favorited via parent folder · click to favorite directly (S)' : 'Add to Favorites (S)');
   }}
   if (lbPills) {{
-    const {{direct, inherited}} = labelMgr.effectiveForPath(item.relpath);
+    const {{direct, inherited, fsDirect, fsInherited}} = labelMgr.effectiveForPath(item.relpath);
     lbPills.replaceChildren();
+    const canEdit = labelMgr.isWritable();
     for (const lid of direct) {{
       const lbl = labelMgr.getLabelById(lid);
       if (!lbl) continue;
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'lb-pill';
-      b.textContent = (lid === labelMgr.FAVORITES_ID ? '★ ' : '') + lbl.name;
-      b.title = 'Edit labels (L)';
-      b.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); }});
-      lbPills.append(b);
+      const wrap = document.createElement('span');
+      wrap.className = 'lb-pill';
+      wrap.style.display = 'inline-flex';
+      wrap.style.alignItems = 'center';
+      wrap.style.gap = '.25rem';
+      const nameBtn = document.createElement('button');
+      nameBtn.type = 'button';
+      nameBtn.style.cssText = 'background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer';
+      nameBtn.textContent = (lid === labelMgr.FAVORITES_ID ? '★ ' : '') + lbl.name;
+      nameBtn.title = 'Edit labels (L)';
+      nameBtn.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); }});
+      wrap.append(nameBtn);
+      if (canEdit) {{
+        const xBtn = document.createElement('button');
+        xBtn.type = 'button';
+        xBtn.style.cssText = 'background:none;border:0;color:inherit;font:600 .85rem/1 system-ui;padding:0 .12rem;cursor:pointer;opacity:.8';
+        xBtn.textContent = '×';
+        xBtn.title = 'Remove ' + lbl.name;
+        xBtn.addEventListener('click', (e) => {{
+          e.stopPropagation();
+          labelMgr.toggleItem(item.relpath, lid, false).catch(() => {{}});
+        }});
+        wrap.append(xBtn);
+      }}
+      lbPills.append(wrap);
     }}
     for (const lid of inherited) {{
       const lbl = labelMgr.getLabelById(lid);
@@ -3402,6 +3477,20 @@ function syncLbLabelsUi() {{
       b.textContent = (lid === labelMgr.FAVORITES_ID ? '★ ' : '') + lbl.name;
       b.title = 'Inherited from parent folder · click to edit labels (L)';
       b.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); }});
+      lbPills.append(b);
+    }}
+    for (const ft of fsDirect) {{
+      const b = document.createElement('span');
+      b.className = 'lb-pill';
+      b.title = 'macOS Finder tag: ' + ft.name;
+      b.innerHTML = '<span class="fs-dot c-' + (ft.color || 0) + '"></span>' + escHtml(ft.name);
+      lbPills.append(b);
+    }}
+    for (const ft of fsInherited) {{
+      const b = document.createElement('span');
+      b.className = 'lb-pill inherited';
+      b.title = 'macOS Finder tag (inherited from folder): ' + ft.name;
+      b.innerHTML = '<span class="fs-dot c-' + (ft.color || 0) + '"></span>' + escHtml(ft.name);
       lbPills.append(b);
     }}
   }}
@@ -4614,16 +4703,62 @@ function openRowElement(tr) {{
 }}
 function toggleFolderCollapse(rel, anchorPath = '') {{
   if (!rel) return;
+  let beforeTop = null;
+  if (anchorPath) {{
+    for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
+      if (tr.dataset.itemPath === anchorPath) {{
+        beforeTop = tr.getBoundingClientRect().top;
+        break;
+      }}
+    }}
+  }}
+  const prevScrollY = window.scrollY;
   if (collapsedDirs.has(rel)) collapsedDirs.delete(rel);
   else collapsedDirs.add(rel);
   saveCollapsedDirs();
-  const anchors = anchorPath ? [anchorPath] : captureVisibleAnchors();
   applyCollapseFilter();
-  if (anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
+  if (anchorPath && beforeTop !== null) {{
+    const idx = activeItems.findIndex((it) => it.path === anchorPath);
+    while (idx >= rendered && rendered < activeItems.length) appendBatch();
+    for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
+      if (tr.dataset.itemPath === anchorPath) {{
+        const afterTop = tr.getBoundingClientRect().top;
+        const nextY = Math.max(0, window.scrollY + (afterTop - beforeTop));
+        window.scrollTo({{top: nextY, behavior: 'instant'}});
+        break;
+      }}
+    }}
+  }} else {{
+    window.scrollTo({{top: prevScrollY, behavior: 'instant'}});
+  }}
   if (selectedPath) selectRowByPath(selectedPath, false);
 }}
 
+const shortcutsBtn = document.getElementById('shortcuts-btn');
+const shortcutsDlg = document.getElementById('shortcuts-dlg');
+if (shortcutsBtn && shortcutsDlg) {{
+  shortcutsBtn.addEventListener('click', () => shortcutsDlg.showModal());
+}}
+
 document.addEventListener('keydown', (e) => {{
+  if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {{
+    const active = document.activeElement;
+    if (active instanceof Element && active.matches('input,textarea,select')) return;
+    if (shortcutsDlg) {{
+      e.preventDefault();
+      if (shortcutsDlg.open) shortcutsDlg.close();
+      else shortcutsDlg.showModal();
+    }}
+    return;
+  }}
+  if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && lb.hidden && (!unlockModal || unlockModal.hidden)) {{
+    const active = document.activeElement;
+    if (active instanceof Element && active.matches('input,textarea,select')) return;
+    e.preventDefault();
+    filter.focus();
+    filter.select();
+    return;
+  }}
   if (e.shiftKey && (e.key === 'L' || e.key === 'l') && document.activeElement !== filter && HAS_PASSCODE) {{
     e.preventDefault();
     if (UNLOCKED) doLock();
@@ -4728,6 +4863,13 @@ document.addEventListener('keydown', (e) => {{
   }}
 }});
 gridEl.addEventListener('click', (e) => {{
+  const unlblBtn = e.target instanceof Element ? e.target.closest('button[data-unlabel-id]') : null;
+  if (unlblBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    labelMgr.toggleItem(unlblBtn.dataset.unlabelPath, unlblBtn.dataset.unlabelId, false).catch(() => {{}});
+    return;
+  }}
   const pillBtn = e.target instanceof Element ? e.target.closest('button[data-filter-label]') : null;
   if (pillBtn && labelMgr) {{
     e.preventDefault();
@@ -4736,6 +4878,13 @@ gridEl.addEventListener('click', (e) => {{
   }}
 }});
 rowsBody.addEventListener('click', async (e) => {{
+  const unlblBtn = e.target.closest('button[data-unlabel-id]');
+  if (unlblBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    labelMgr.toggleItem(unlblBtn.dataset.unlabelPath, unlblBtn.dataset.unlabelId, false).catch(() => {{}});
+    return;
+  }}
   const pillBtn = e.target.closest('button[data-filter-label]');
   if (pillBtn && labelMgr) {{
     e.preventDefault();
@@ -4847,13 +4996,13 @@ rowsBody.addEventListener('click', async (e) => {{
       const b = tr.querySelector('button.hide-act');
       if (b) {{
         b.dataset.currentlyHidden = nextHidden ? '1' : '0';
-        b.title = nextHidden ? 'Unhide in MediaServe' : 'Hide in MediaServe';
-        b.textContent = nextHidden ? '👁' : '🙈';
+        b.title = nextHidden ? 'Private — click to make public' : 'Make private (hide in MediaServe)';
+        b.textContent = nextHidden ? '🔒' : '🔓';
       }}
       const tag = tr.querySelector('.hid-tag');
       if (nextHidden && !tag) {{
         const nameLink = tr.querySelector('td.name .row-main > div > a');
-        if (nameLink) nameLink.insertAdjacentHTML('afterend', '<span class="hid-tag">Hidden</span>');
+        if (nameLink) nameLink.insertAdjacentHTML('afterend', '<span class="hid-tag">🔒 Private</span>');
       }} else if (!nextHidden && tag) {{
         tag.remove();
       }}
@@ -4864,7 +5013,7 @@ rowsBody.addEventListener('click', async (e) => {{
       const tag = card.querySelector('.hid-tag');
       if (nextHidden && !tag) {{
         const ct = card.querySelector('.ctitle');
-        if (ct) ct.insertAdjacentHTML('beforeend', '<span class="hid-tag">Hidden</span>');
+        if (ct) ct.insertAdjacentHTML('beforeend', '<span class="hid-tag">🔒 Private</span>');
       }} else if (!nextHidden && tag) {{
         tag.remove();
       }}

@@ -18,6 +18,28 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
   let byId = new Map();
   let foldedById = new Map();
   let directByPath = new Map();
+  let fsTagsById = new Map(); // id ('fs:red') -> {id, name, color}
+  let fsDirectByPath = new Map(); // itemPath -> [{id, name, color}]
+  let fsInheritedByPath = new Map(); // itemPath -> [{id, name, color}]
+
+  function registerItemsFinderTags(items) {
+    if (!Array.isArray(items)) return;
+    let changed = false;
+    for (const it of items) {
+      if (!it || !it.path) continue;
+      const d = Array.isArray(it.fs_tags) ? it.fs_tags : [];
+      const inh = Array.isArray(it.fs_inherited_tags) ? it.fs_inherited_tags : [];
+      if (d.length) fsDirectByPath.set(it.path, d);
+      if (inh.length) fsInheritedByPath.set(it.path, inh);
+      for (const t of [...d, ...inh]) {
+        if (t && t.id && !fsTagsById.has(t.id)) {
+          fsTagsById.set(t.id, t);
+          changed = true;
+        }
+      }
+    }
+    if (changed) syncUi();
+  }
 
   function foldName(s) {
     return String(s || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -92,8 +114,10 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
         }
       }
     }
-    const all = new Set([...direct, ...inherited]);
-    return {direct, inherited, all};
+    const fsDirect = fsDirectByPath.get(itemPath) || [];
+    const fsInherited = fsInheritedByPath.get(itemPath) || [];
+    const all = new Set([...direct, ...inherited, ...fsDirect.map((t) => t.id), ...fsInherited.map((t) => t.id)]);
+    return {direct, inherited, fsDirect, fsInherited, all};
   }
 
   function isFavorited(itemPath) {
@@ -108,9 +132,12 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
   function matchesLabelQuery(qVal, effSet) {
     const q = foldName(qVal);
     if (!q) return false;
+    if (q.startsWith('fs:')) return effSet.has(q);
     if (q === 'fav' || q === 'favorite' || q === 'favorites') return effSet.has(FAVORITES_ID);
     for (const lid of effSet) {
-      if (lid.toLowerCase() === q || (foldedById.get(lid) || '').includes(q)) return true;
+      if (lid.toLowerCase() === q) return true;
+      const fn = foldedById.get(lid) || (fsTagsById.get(lid) ? foldName(fsTagsById.get(lid).name) : '');
+      if (fn && fn.includes(q)) return true;
     }
     return false;
   }
@@ -256,7 +283,8 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
         if (!f) {
           if (String(item.rel || '').toLowerCase().includes(v)) return true;
           for (const lid of eff) {
-            if ((foldedById.get(lid) || '').includes(v)) return true;
+            const fn = foldedById.get(lid) || (fsTagsById.get(lid) ? foldName(fsTagsById.get(lid).name) : '');
+            if (fn && fn.includes(v)) return true;
           }
           return false;
         }
@@ -387,13 +415,18 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     const clean = [];
     for (const raw of ids || []) {
       let id = raw;
-      if (!byId.has(id)) {
+      if (!byId.has(id) && !fsTagsById.has(id)) {
         const f = foldName(raw);
         for (const lbl of data.labels) {
           if (foldName(lbl.name) === f || lbl.id.toLowerCase() === f) { id = lbl.id; break; }
         }
+        if (!byId.has(id)) {
+          for (const [fid, ft] of fsTagsById) {
+            if (foldName(ft.name) === f || fid === f) { id = fid; break; }
+          }
+        }
       }
-      if (byId.has(id) && !seen.has(id)) { seen.add(id); clean.push(id); }
+      if ((byId.has(id) || fsTagsById.has(id) || id.startsWith('fs:')) && !seen.has(id)) { seen.add(id); clean.push(id); }
     }
     activeLabels = clean;
     labelMode = mode === 'any' ? 'any' : 'all';
@@ -402,7 +435,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
   }
 
   function addFilterLabel(labelId) {
-    if (!byId.has(labelId)) return;
+    if (!byId.has(labelId) && !fsTagsById.has(labelId) && !String(labelId).startsWith('fs:')) return;
     if (!activeLabels.includes(labelId)) {
       activeLabels.push(labelId);
       syncUi();
@@ -434,6 +467,11 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
         const count = lbl.items.length;
         labelFilterSel.add(new Option(lbl.name + (count ? ' (' + count + ')' : ''), lbl.id));
       }
+      const fsList = [...fsTagsById.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}));
+      for (const ft of fsList) {
+        if (activeLabels.includes(ft.id)) continue;
+        labelFilterSel.add(new Option('● ' + ft.name + ' (Finder)', ft.id));
+      }
       labelFilterSel.value = '';
     }
     if (activeChipsEl) {
@@ -445,12 +483,18 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
         activeChipsEl.replaceChildren();
         for (const lid of activeLabels) {
           const lbl = byId.get(lid);
-          if (!lbl) continue;
+          const ft = fsTagsById.get(lid);
+          if (!lbl && !ft && !lid.startsWith('fs:')) continue;
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = 'active-lbl-chip';
-          chip.title = 'Remove label filter "' + lbl.name + '"';
-          chip.textContent = (lid === FAVORITES_ID ? '★ ' : '🏷 ') + lbl.name + ' ×';
+          const dispName = lbl ? lbl.name : (ft ? ft.name : lid.slice(3));
+          chip.title = 'Remove label filter "' + dispName + '"';
+          if (ft) {
+            chip.innerHTML = '<span class="fs-dot c-' + (ft.color || 0) + '"></span>' + escHtml(dispName) + ' ×';
+          } else {
+            chip.textContent = (lid === FAVORITES_ID ? '★ ' : '🏷 ') + dispName + ' ×';
+          }
           chip.addEventListener('click', () => removeFilterLabel(lid));
           activeChipsEl.append(chip);
         }
@@ -706,21 +750,34 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
 
   // --- HTML Render Helpers for List Rows & Grid Cards ---
   function renderPillsHtml(itemPath) {
-    const {direct, inherited} = effectiveForPath(itemPath);
-    if (!direct.length && !inherited.length) return '';
+    const {direct, inherited, fsDirect, fsInherited} = effectiveForPath(itemPath);
+    if (!direct.length && !inherited.length && !fsDirect.length && !fsInherited.length) return '';
     const parts = [];
     for (const lid of direct) {
       const lbl = byId.get(lid);
       if (!lbl) continue;
       const cls = lid === FAVORITES_ID ? 'lbl-pill fav' : 'lbl-pill';
-      parts.push('<button type="button" class="' + cls + '" data-filter-label="' + escHtml(lid) + '" title="Filter by ' + escHtml(lbl.name) + '">' + (lid === FAVORITES_ID ? '★ ' : '') + escHtml(lbl.name) + '</button>');
+      const xBtn = writable
+        ? '<button type="button" class="lbl-pill-x" data-unlabel-path="' + escHtml(itemPath) + '" data-unlabel-id="' + escHtml(lid) + '" aria-label="Remove ' + escHtml(lbl.name) + '" title="Remove ' + escHtml(lbl.name) + '">×</button>'
+        : '';
+      parts.push(
+        '<span class="' + cls + '">' +
+        '<button type="button" class="lbl-pill-name" data-filter-label="' + escHtml(lid) + '" title="Filter by ' + escHtml(lbl.name) + '">' + (lid === FAVORITES_ID ? '★ ' : '') + escHtml(lbl.name) + '</button>' +
+        xBtn + '</span>'
+      );
     }
     for (const lid of inherited) {
       const lbl = byId.get(lid);
       if (!lbl) continue;
       parts.push('<button type="button" class="lbl-pill inherited" data-filter-label="' + escHtml(lid) + '" title="Inherited from parent folder · click to filter by ' + escHtml(lbl.name) + '">' + (lid === FAVORITES_ID ? '★ ' : '') + escHtml(lbl.name) + '</button>');
     }
-    return '<span class="item-labels">' + parts.join('') + '</span>';
+    for (const ft of fsDirect) {
+      parts.push('<button type="button" class="lbl-pill fs-tag" data-filter-label="' + escHtml(ft.id) + '" title="macOS Finder tag · click to filter by ' + escHtml(ft.name) + '"><span class="fs-dot c-' + (ft.color || 0) + '"></span>' + escHtml(ft.name) + '</button>');
+    }
+    for (const ft of fsInherited) {
+      parts.push('<button type="button" class="lbl-pill fs-tag inherited" data-filter-label="' + escHtml(ft.id) + '" title="macOS Finder tag (inherited from folder) · click to filter by ' + escHtml(ft.name) + '"><span class="fs-dot c-' + (ft.color || 0) + '"></span>' + escHtml(ft.name) + '</button>');
+    }
+    return '<div class="item-labels">' + parts.join('') + '</div>';
   }
 
   function renderRowButtonsHtml(itemPath, title) {
@@ -739,6 +796,7 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     FAVORITES_ID,
     getOrderedLabels: orderedLabels,
     getLabelById: (id) => byId.get(id) || null,
+    registerItemsFinderTags,
     getActiveLabels: () => [...activeLabels],
     getLabelMode: () => labelMode,
     setActiveLabels,
