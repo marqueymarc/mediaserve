@@ -158,6 +158,7 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 <input id="f-new-apw" type="password" autocomplete="one-time-code" data-1p-ignore="true" placeholder="New password">
 <div class="form-acts" style="margin-top:.55rem">
 <button type="button" id="save-apw-btn">Set / Change Password</button>
+<button type="button" id="clear-apw-btn" class="danger">Remove Password</button>
 <button type="button" id="reset-apw-btn" class="danger">Forgot? Reset with Touch ID…</button>
 </div>
 </details>
@@ -281,6 +282,7 @@ const lCurApw = document.getElementById('l-cur-apw');
 const fCurApw = document.getElementById('f-cur-apw');
 const fNewApw = document.getElementById('f-new-apw');
 const saveApwBtn = document.getElementById('save-apw-btn');
+const clearApwBtn = document.getElementById('clear-apw-btn');
 const resetApwBtn = document.getElementById('reset-apw-btn');
 const hiddenListBox = document.getElementById('hidden-list-box');
 
@@ -333,6 +335,7 @@ function fillForm(r) {{
     : ('No open password set for "' + r.slug + '". Set one below to lock the entire root behind a password.');
   lCurApw.style.display = hasApw ? 'block' : 'none';
   fCurApw.style.display = hasApw ? 'block' : 'none';
+  clearApwBtn.style.display = hasApw ? 'inline-flex' : 'none';
   resetApwBtn.style.display = hasApw ? 'inline-flex' : 'none';
   fCurApw.value = '';
   fNewApw.value = '';
@@ -369,6 +372,7 @@ function clearForm() {{
   apwStateEl.textContent = 'Select/edit a saved root to require a password when opening it.';
   lCurApw.style.display = 'none';
   fCurApw.style.display = 'none';
+  clearApwBtn.style.display = 'none';
   resetApwBtn.style.display = 'none';
   fCurApw.value = '';
   fNewApw.value = '';
@@ -579,6 +583,36 @@ saveApwBtn.addEventListener('click', async () => {{
   fCurApw.value = '';
   fNewApw.value = '';
   msgEl.textContent = resp.ok ? (data.has_access_passcode ? 'Root open password updated.' : 'Root open password removed.') : (data.error || 'Could not update password.');
+  await loadRoots();
+  const updated = currentRoots.find((x) => x.config.slug === slug);
+  if (updated) fillForm(updated.config);
+}});
+
+clearApwBtn.addEventListener('click', async () => {{
+  const slug = fSlug.value.trim().toLowerCase();
+  if (!slug) {{ msgEl.textContent = 'Select a root first.'; return; }}
+  if (!window.confirm('Remove the open password requirement for "' + slug + '"?')) return;
+  const cur = fCurApw.value;
+  let resp;
+  if (cur) {{
+    msgEl.textContent = 'Removing root open password…';
+    resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/access-passcode', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{current_passcode: cur, new_passcode: ''}}),
+    }});
+  }} else {{
+    msgEl.textContent = 'Waiting for macOS Touch ID / password to remove root open password…';
+    resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/reset-access-passcode', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{new_passcode: ''}}),
+    }});
+  }}
+  const data = await resp.json().catch(() => ({{}}));
+  fCurApw.value = '';
+  fNewApw.value = '';
+  msgEl.textContent = resp.ok ? 'Root open password removed.' : (data.error || 'Could not remove password.');
   await loadRoots();
   const updated = currentRoots.find((x) => x.config.slug === slug);
   if (updated) fillForm(updated.config);
