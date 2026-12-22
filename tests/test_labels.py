@@ -131,7 +131,8 @@ class LabelStoreUnitTests(unittest.TestCase):
             (root / "EmptyDir" / "readme.txt").write_text("hi")
 
             idx = RootTreeIndex(root, FinderTagCache(root), frozenset())
-            snap = idx.get_snapshot()
+            snap, still_building = idx.get_snapshot()
+            self.assertFalse(still_building)
             by_path = {e.path: e for e in snap}
             self.assertTrue(by_path["/WithMedia"].has_media)
             self.assertTrue(by_path["/WithMedia/Sub"].has_media)

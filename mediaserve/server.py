@@ -1869,7 +1869,13 @@ if (_isStandalonePwa) {{
         base_prefix = (base_rel_clean + "/") if base_rel_clean else ""
         base_prefix_len = len(base_prefix)
 
-        snapshot = rt.tree_index.get_snapshot()
+        snapshot, still_building = rt.tree_index.get_snapshot()
+        if still_building and not snapshot:
+            self._send_json(200, {"results": [], "truncated": False, "indexing": True}, head_only=head_only)
+            return
+        root_real = os.path.realpath(str(rt.mount.mount_point))
+        fs_dir_memo: dict[str, list[dict[str, Any]]] = {}
+        need_fs_for_filter = bool(req_labels) or (q_ast is not None)
         max_results = 2000
         matched: list[tuple[Any, str, bool, list[str], list[str]]] = []
         truncated = False
@@ -1902,6 +1908,8 @@ if (_isStandalonePwa) {{
             if hidden_only and not item_hidden:
                 continue
             direct_lbls, inherited_lbls = label_index.effective_for_path(te.path)
+            if need_fs_for_filter and not te.fs_loaded:
+                rt.tree_index.ensure_entry_finder_tags(te, root_real, fs_dir_memo)
             if te.fs_tags or te.fs_inherited_tags:
                 label_index.register_finder_tags(te.fs_tags + te.fs_inherited_tags)
             eff_lbl_set = set(direct_lbls) | set(inherited_lbls) | {t["id"] for t in te.fs_tags} | {t["id"] for t in te.fs_inherited_tags}
@@ -1955,6 +1963,8 @@ if (_isStandalonePwa) {{
         for te, rel_from_base, item_hidden, direct_lbls, inherited_lbls in matched:
             if not te.ensure_stat():
                 continue
+            if not te.fs_loaded:
+                rt.tree_index.ensure_entry_finder_tags(te, root_real, fs_dir_memo)
             results.append({
                 "name": te.name,
                 "rel": rel_from_base,
@@ -3133,9 +3143,14 @@ async function refreshList(preserveAnchor = false) {{
     if (resp.status === 401) {{ location.reload(); return; }}
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
+    if (data.indexing) {{
+      summaryEl.textContent = 'Indexing subfolders…';
+      setTimeout(() => refreshList(preserveAnchor), 1500);
+      return;
+    }}
     isTruncated = Boolean(data.truncated);
     rawItems = data.results || [];
-    if (isUnfiltered && !isTruncated) {{
+    if (isUnfiltered && !isTruncated && rawItems.length > 0) {{
       recursiveCatalog = rawItems.slice();
     }}
     if (labelMgr) labelMgr.registerItemsFinderTags(rawItems);
