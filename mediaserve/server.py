@@ -2553,6 +2553,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <li><span>Slideshow play / pause</span><span><kbd>Space</kbd></span></li>
 <li><span>Faster / slower slide</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></li>
 <li><span>Ken Burns (Off / KB / KB+)</span><span><kbd>K</kbd></span></li>
+<li><span>Random slide order</span><span><kbd>R</kbd></span></li>
 <li><span>Toggle Favorite</span><span><kbd>S</kbd></span></li>
 <li><span>Edit Labels popover</span><span><kbd>L</kbd></span></li>
 <li><span>Fullscreen</span><span><kbd>F</kbd></span></li>
@@ -2588,6 +2589,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 </select>
 </span>
 <button id="lb-kb" type="button" aria-pressed="false" title="Ken Burns motion (K)">KB</button>
+<button id="lb-shuffle" type="button" aria-pressed="false" title="Random slide order (R)">🔀</button>
 <button id="lb-fav" type="button" aria-pressed="false" title="Toggle Favorite (S)">☆</button>
 <button id="lb-lbl" type="button" title="Edit labels (L)">🏷 Label</button>
 <button id="lb-fs" type="button" aria-pressed="false" title="Fullscreen (F)">⛶</button>
@@ -3027,7 +3029,7 @@ function isCollapsedDescendant(rel, visibleDirRels) {{
 }}
 
 function filterVisibleByCollapse() {{
-  if (!collapsedDirs.size || !recursive) return rawItems;
+  if (isRootSearchActive || !collapsedDirs.size || !recursive) return rawItems;
   const visibleDirRels = new Set();
   for (const it of rawItems) {{
     if (it.is_dir) visibleDirRels.add(it.rel);
@@ -3071,27 +3073,15 @@ function captureVisibleAnchors(limit = 10) {{
 
 function scrollToFirstMatchingAnchor(anchors) {{
   if (!anchors || !anchors.length) return;
-  // Build candidate list: exact visible anchors first, then parent folder fallbacks
-  const candidates = [];
-  const seen = new Set();
-  for (const p of anchors) {{
-    if (p && !seen.has(p)) {{ seen.add(p); candidates.push(p); }}
-  }}
-  for (const p of anchors) {{
-    let probe = String(p || '');
-    while (probe.lastIndexOf('/') > 0) {{
-      probe = probe.slice(0, probe.lastIndexOf('/'));
-      if (!seen.has(probe)) {{ seen.add(probe); candidates.push(probe); }}
-    }}
-  }}
   let matchIdx = -1;
   let matchPath = '';
-  for (const p of candidates) {{
+  // 1. Try exact visible anchors first
+  for (const p of anchors) {{
     const idx = activeItems.findIndex((it) => it.path === p);
     if (idx >= 0) {{ matchIdx = idx; matchPath = p; break; }}
   }}
-  // If not visible because an ancestor folder is collapsed in recursive mode, expand its ancestors
-  if (matchIdx < 0 && recursive && collapsedDirs.size) {{
+  // 2. If hidden inside a collapsed folder, uncollapse ONLY its containing ancestor folder(s)
+  if (matchIdx < 0 && recursive && !isRootSearchActive && collapsedDirs.size) {{
     for (const p of anchors) {{
       const rawIt = rawItems.find((it) => it.path === p);
       if (rawIt) {{
@@ -3109,6 +3099,21 @@ function scrollToFirstMatchingAnchor(anchors) {{
           if (idx >= 0) {{ matchIdx = idx; matchPath = p; break; }}
         }}
       }}
+    }}
+  }}
+  // 3. Fallback to parent folder paths if exact item isn't in the current (e.g. truncated) list
+  if (matchIdx < 0) {{
+    const seen = new Set(anchors);
+    for (const p of anchors) {{
+      let probe = String(p || '');
+      while (probe.lastIndexOf('/') > 0) {{
+        probe = probe.slice(0, probe.lastIndexOf('/'));
+        if (seen.has(probe)) continue;
+        seen.add(probe);
+        const idx = activeItems.findIndex((it) => it.path === probe);
+        if (idx >= 0) {{ matchIdx = idx; matchPath = probe; break; }}
+      }}
+      if (matchIdx >= 0) break;
     }}
   }}
   if (matchIdx < 0) {{
@@ -3427,6 +3432,7 @@ const lbZin = document.getElementById('lb-zin');
 const lbSlideGrp = document.getElementById('lb-slide-grp');
 const lbSlide = document.getElementById('lb-slide');
 const lbSlideSec = document.getElementById('lb-slide-sec');
+const lbShuffle = document.getElementById('lb-shuffle');
 const lbFs = document.getElementById('lb-fs');
 const lbShare = document.getElementById('lb-share');
 const lbToast = document.getElementById('lb-toast');
@@ -3442,8 +3448,54 @@ const SLIDE_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12, 20, 30];
 
 // Explicit 3-mode state machine: 'browse' | 'zoom' | 'slideshow'
 let lbMode = 'browse';
+let lbItemsOrdered = [];
 let lbItems = [];
+let lbShuffleOn = false;
 let lbIdx = -1;
+try {{
+  if (localStorage.getItem(LS_PREFIX + 'shuffle.v1') === '1') lbShuffleOn = true;
+}} catch {{}}
+
+function buildShuffledItems(ordered, anchorRaw) {{
+  const arr = ordered.slice();
+  let anchorItem = null;
+  if (anchorRaw) {{
+    const idx = arr.findIndex((x) => x.raw === anchorRaw);
+    if (idx >= 0) anchorItem = arr.splice(idx, 1)[0];
+  }}
+  for (let i = arr.length - 1; i > 0; i--) {{
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+  }}
+  if (anchorItem) arr.unshift(anchorItem);
+  return arr;
+}}
+
+function syncShuffleUi() {{
+  if (!lbShuffle) return;
+  lbShuffle.setAttribute('aria-pressed', String(lbShuffleOn));
+  lbShuffle.title = lbShuffleOn ? 'Random slide order: On (R)' : 'Random slide order: Off (R)';
+}}
+
+function toggleShuffle() {{
+  lbShuffleOn = !lbShuffleOn;
+  try {{ localStorage.setItem(LS_PREFIX + 'shuffle.v1', lbShuffleOn ? '1' : '0'); }} catch {{}}
+  syncShuffleUi();
+  if (!lb.hidden && lbItemsOrdered.length) {{
+    const curItem = (lbIdx >= 0 && lbIdx < lbItems.length) ? lbItems[lbIdx] : null;
+    if (lbShuffleOn) {{
+      lbItems = buildShuffledItems(lbItemsOrdered, curItem ? curItem.raw : '');
+      lbIdx = 0;
+    }} else {{
+      lbItems = lbItemsOrdered.slice();
+      lbIdx = curItem ? Math.max(0, lbItems.findIndex((x) => x.raw === curItem.raw)) : 0;
+    }}
+    lbCount.textContent = (lbIdx + 1) + ' / ' + lbItems.length;
+    syncNeighborSlots();
+  }}
+  showLbToast(lbShuffleOn ? '🔀 Random order · On' : '🔀 Random order · Off');
+}}
+syncShuffleUi();
 let lbLoadSeq = 0;
 let zoomScale = 1;
 let panX = 0, panY = 0;
@@ -4400,9 +4452,11 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false, preloade
 }}
 
 function openLb(rawHref, opts = {{}}) {{
-  lbItems = collectVisibleMedia();
-  const idx = lbItems.findIndex((x) => x.raw === rawHref);
-  if (idx < 0) return;
+  lbItemsOrdered = collectVisibleMedia();
+  const orderedIdx = lbItemsOrdered.findIndex((x) => x.raw === rawHref);
+  if (orderedIdx < 0) return;
+  lbItems = lbShuffleOn ? buildShuffledItems(lbItemsOrdered, rawHref) : lbItemsOrdered.slice();
+  const idx = lbShuffleOn ? 0 : orderedIdx;
   lbReturnScrollY = window.scrollY;
   pendingScrollRestore = null;
   lbMode = 'browse';
@@ -4554,6 +4608,7 @@ lbZoom.addEventListener('click', (e) => {{
 }});
 lbZin.addEventListener('click', (e) => {{ e.stopPropagation(); stepZoom(1); }});
 lbSlide.addEventListener('click', (e) => {{ e.stopPropagation(); toggleSlide(); }});
+if (lbShuffle) lbShuffle.addEventListener('click', (e) => {{ e.stopPropagation(); toggleShuffle(); lbShuffle.blur(); }});
 if (lbFav) lbFav.addEventListener('click', (e) => {{ e.stopPropagation(); toggleCurrentLbFav(); lbFav.blur(); }});
 if (lbLbl) lbLbl.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); lbLbl.blur(); }});
 if (lbLblPopClose) lbLblPopClose.addEventListener('click', (e) => {{ e.stopPropagation(); closeLbLabelPop(); }});
@@ -4718,6 +4773,7 @@ document.addEventListener('keydown', (event) => {{
   else if (event.key === 'ArrowUp' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(true); }}
   else if (event.key === 'ArrowDown' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(false); }}
   else if ((event.key === 'k' || event.key === 'K') && !onVideo && isImageActive() && lbFx) {{ event.preventDefault(); lbFx.cycleMode(lbKb); }}
+  else if ((event.key === 'r' || event.key === 'R') && !onVideo) {{ event.preventDefault(); toggleShuffle(); }}
   else if ((event.key === 'f' || event.key === 'F') && canFullscreen()) {{
     event.preventDefault();
     if (getFsEl() === lb) exitLbFullscreen();

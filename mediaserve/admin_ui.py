@@ -240,6 +240,7 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 <li><span>Slideshow play / pause</span><span><kbd>Space</kbd></span></li>
 <li><span>Faster / slower slide</span><span><kbd>↑</kbd> <kbd>↓</kbd></span></li>
 <li><span>Ken Burns (Off / KB / KB+)</span><span><kbd>K</kbd></span></li>
+<li><span>Random slide order</span><span><kbd>R</kbd></span></li>
 <li><span>Toggle Favorite</span><span><kbd>S</kbd></span></li>
 <li><span>Edit Labels popover</span><span><kbd>L</kbd></span></li>
 <li><span>Fullscreen</span><span><kbd>F</kbd></span></li>
