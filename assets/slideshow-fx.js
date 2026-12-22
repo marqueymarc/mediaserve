@@ -47,6 +47,7 @@
       if (!im) return;
       im.style.transition = '';
       im.style.transformOrigin = '';
+      im.style.willChange = '';
       if (!cfg.isZoomed()) im.style.transform = '';
     }
 
@@ -111,6 +112,7 @@
         const dx1 = (0.5 - f1.fx) * 2 * maxPanX1;
         const dy1 = (0.5 - f1.fy) * 2 * maxPanY1;
 
+        im.style.willChange = 'transform';
         im.style.transition = 'none';
         im.style.transformOrigin = 'center center';
         im.style.transform = `translate3d(${dx0.toFixed(1)}px, ${dy0.toFixed(1)}px, 0) scale(${s0.toFixed(4)})`;
@@ -153,6 +155,30 @@
       if (!frame) { onSwap(); return; }
       const oldLayer = frame.querySelector('.' + cfg.xfadeClass);
       if (oldLayer) oldLayer.remove();
+      // On iOS/iPadOS/touch devices or very large images, avoid cloning a second full-res
+      // GPU-composited <img> layer (which causes iOS WebKit Jetsam OOM crashes during
+      // Ken Burns transitions); instead do a lightweight zero-extra-texture opacity fade-in.
+      const isTouch = typeof window !== 'undefined' && (
+        /iPad|iPhone|iPod/.test(navigator.userAgent || '')
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+        || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+      );
+      const pxCount = outgoingImg ? ((outgoingImg.naturalWidth || 0) * (outgoingImg.naturalHeight || 0)) : 0;
+      if (isTouch || pxCount > 6000000) {
+        onSwap();
+        const incoming = cfg.getActiveImg();
+        if (incoming) {
+          const prevTrans = incoming.style.transition;
+          incoming.style.opacity = '0.15';
+          void incoming.offsetWidth;
+          incoming.style.transition = (prevTrans ? prevTrans + ', ' : '') + `opacity ${Math.min(300, cfg.xfadeMs)}ms ease-out`;
+          incoming.style.opacity = '1';
+          setTimeout(() => {
+            if (incoming) incoming.style.opacity = '';
+          }, Math.min(300, cfg.xfadeMs) + 60);
+        }
+        return;
+      }
       if (outgoingImg && outgoingImg.src && !outgoingImg.hidden) {
         const layer = document.createElement('div');
         layer.className = cfg.xfadeClass;
@@ -169,7 +195,10 @@
         requestAnimationFrame(() => {
           requestAnimationFrame(() => { layer.style.opacity = '0'; });
         });
-        setTimeout(() => layer.remove(), cfg.xfadeMs + 70);
+        setTimeout(() => {
+          clone.removeAttribute('src');
+          layer.remove();
+        }, cfg.xfadeMs + 70);
       } else {
         onSwap();
       }

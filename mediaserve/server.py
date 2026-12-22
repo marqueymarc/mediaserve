@@ -564,7 +564,10 @@ class MediaServeHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache_control)
         self.end_headers()
         if not head_only:
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     def _send_json(self, status: int, payload: dict[str, Any], head_only: bool = False, extra_headers: list[tuple[str, str]] | None = None) -> None:
         body = (json.dumps(payload) + "\n").encode("utf-8")
@@ -577,7 +580,10 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         if not head_only:
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     def _is_hidden_unlocked(self, rt: RootRuntime) -> bool:
         h = rt.config.hidden_passcode_hash
@@ -885,13 +891,13 @@ class MediaServeHandler(BaseHTTPRequestHandler):
                 return
             tok = self.server.unlock.make_token(rt.config.slug, rt.config.access_passcode_hash, ttl=OPEN_TTL_SECS, scope="open")
             cname = self.server.unlock.cookie_name(rt.config.slug, scope="open")
-            cookie = f"{cname}={tok}; HttpOnly; SameSite=Strict; Path={prefix}; Max-Age={OPEN_TTL_SECS}"
+            cookie = f"{cname}={tok}; HttpOnly; SameSite=Lax; Path={prefix}; Max-Age={OPEN_TTL_SECS}"
             self._send_json(200, {"status": "ok", "open": True}, extra_headers=[("Set-Cookie", cookie)])
             return
 
         if sub_path == "/_api/open-lock":
             cname = self.server.unlock.cookie_name(rt.config.slug, scope="open")
-            cookie = f"{cname}=; HttpOnly; SameSite=Strict; Path={prefix}; Max-Age=0"
+            cookie = f"{cname}=; HttpOnly; SameSite=Lax; Path={prefix}; Max-Age=0"
             self._send_json(200, {"status": "ok", "open": False}, extra_headers=[("Set-Cookie", cookie)])
             return
 
@@ -934,7 +940,7 @@ class MediaServeHandler(BaseHTTPRequestHandler):
                 return
             tok = self.server.unlock.make_token(rt.config.slug, rt.config.hidden_passcode_hash)
             cname = self.server.unlock.cookie_name(rt.config.slug)
-            cookie = f"{cname}={tok}; HttpOnly; SameSite=Strict; Path={prefix}; Max-Age={UNLOCK_TTL_SECS}"
+            cookie = f"{cname}={tok}; HttpOnly; SameSite=Lax; Path={prefix}; Max-Age={UNLOCK_TTL_SECS}"
             self._send_json(200, {"status": "ok", "unlocked": True}, extra_headers=[("Set-Cookie", cookie)])
             return
 
@@ -965,13 +971,13 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             self.server.save_and_reload(cfg)
             tok = self.server.unlock.make_token(rc.slug, rc.hidden_passcode_hash)
             cname = self.server.unlock.cookie_name(rc.slug)
-            cookie = f"{cname}={tok}; HttpOnly; SameSite=Strict; Path={prefix}; Max-Age={UNLOCK_TTL_SECS}"
+            cookie = f"{cname}={tok}; HttpOnly; SameSite=Lax; Path={prefix}; Max-Age={UNLOCK_TTL_SECS}"
             self._send_json(200, {"status": "ok", "unlocked": True}, extra_headers=[("Set-Cookie", cookie)])
             return
 
         if sub_path == "/_api/lock":
             cname = self.server.unlock.cookie_name(rt.config.slug)
-            cookie = f"{cname}=; HttpOnly; SameSite=Strict; Path={prefix}; Max-Age=0"
+            cookie = f"{cname}=; HttpOnly; SameSite=Lax; Path={prefix}; Max-Age=0"
             self._send_json(200, {"status": "ok", "unlocked": False}, extra_headers=[("Set-Cookie", cookie)])
             return
 
@@ -2354,7 +2360,7 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb-track.anim{{transition:transform .34s cubic-bezier(.22,.85,.32,1)}}
 .lb-track[hidden]{{display:none}}
 .lb-slide-slot{{position:relative;flex:0 0 33.333333%;width:33.333333%;height:100%;min-width:0;min-height:0;overflow:hidden}}
-.lb-slide-slot img{{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;user-select:none;-webkit-user-select:none;transform-origin:center center;will-change:transform}}
+.lb-slide-slot img{{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;user-select:none;-webkit-user-select:none;transform-origin:center center}}
 .lb-slide-slot img.anim{{transition:transform .2s cubic-bezier(.22,.85,.32,1)}}
 .lb-slide-slot img[hidden]{{display:none}}
 .lb-stage video{{max-width:100%;max-height:100%;width:auto;height:auto;background:#000;border-radius:4px;touch-action:auto;z-index:1}}
@@ -3917,11 +3923,29 @@ if (window.visualViewport) {{
 }}
 syncFsBtn();
 
+let slideWakeLock = null;
+function acquireSlideWakeLock() {{
+  try {{
+    if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function' && !slideWakeLock) {{
+      navigator.wakeLock.request('screen').then((s) => {{
+        slideWakeLock = s;
+        s.addEventListener('release', () => {{ slideWakeLock = null; }});
+      }}).catch(() => {{}});
+    }}
+  }} catch {{}}
+}}
+function releaseSlideWakeLock() {{
+  try {{
+    if (slideWakeLock) {{ slideWakeLock.release().catch(() => {{}}); slideWakeLock = null; }}
+  }} catch {{}}
+}}
 function stopSlideTimer() {{
   if (slideTimer) {{ clearInterval(slideTimer); slideTimer = null; }}
+  releaseSlideWakeLock();
 }}
 function startSlideTimer() {{
-  stopSlideTimer();
+  if (slideTimer) {{ clearInterval(slideTimer); slideTimer = null; }}
+  acquireSlideWakeLock();
   slideTimer = setInterval(() => {{
     if (lb.hidden || !lbItems.length || lbMode !== 'slideshow') {{
       stopSlideTimer();
@@ -4016,11 +4040,18 @@ function resetVideo() {{
 }}
 
 const predecodedMap = new Map();
+function evictPredecoded(key) {{
+  const entry = predecodedMap.get(key);
+  predecodedMap.delete(key);
+  if (entry && entry.img) {{
+    try {{ entry.img.src = ''; }} catch {{}}
+  }}
+}}
 function preloadImage(url) {{
   if (!url) return Promise.resolve(null);
-  if (predecodedMap.has(url)) return predecodedMap.get(url);
+  if (predecodedMap.has(url)) return predecodedMap.get(url).p;
+  const img = new Image();
   const p = new Promise((resolve, reject) => {{
-    const img = new Image();
     img.onload = () => {{
       if (typeof img.decode === 'function') img.decode().catch(() => {{}}).then(() => resolve(img));
       else resolve(img);
@@ -4028,10 +4059,11 @@ function preloadImage(url) {{
     img.onerror = reject;
     img.src = url;
   }});
-  predecodedMap.set(url, p);
-  if (predecodedMap.size > 12) {{
+  predecodedMap.set(url, {{p, img}});
+  const maxCached = isIosOrIpadOs() ? 2 : 10;
+  while (predecodedMap.size > maxCached) {{
     const firstKey = predecodedMap.keys().next().value;
-    predecodedMap.delete(firstKey);
+    evictPredecoded(firstKey);
   }}
   return p;
 }}
@@ -4053,6 +4085,7 @@ function finishPendingSlideAnim() {{
 }}
 
 function syncNeighborSlots() {{
+  const lowMemIos = isIosOrIpadOs();
   const setSlot = (imgEl, idx) => {{
     const it = lbItems[idx];
     if (it && it.kind === 'image') {{
@@ -4065,11 +4098,20 @@ function syncNeighborSlots() {{
       imgEl.removeAttribute('src');
     }}
   }};
+  if (lowMemIos && lbMode === 'slideshow') {{
+    // Free previous slide GPU texture during iOS slideshow to prevent WebKit Jetsam OOM
+    lbImgPrev.hidden = true;
+    lbImgPrev.removeAttribute('src');
+    setSlot(lbImgNext, (lbIdx + 1) % lbItems.length);
+    return;
+  }}
   setSlot(lbImgPrev, lbIdx - 1);
   setSlot(lbImgNext, lbIdx + 1);
-  for (const extra of [lbIdx - 2, lbIdx + 2]) {{
-    if (lbItems[extra] && lbItems[extra].kind === 'image') {{
-      preloadImage(lbItems[extra].view || lbItems[extra].raw).catch(() => {{}});
+  if (!lowMemIos) {{
+    for (const extra of [lbIdx - 2, lbIdx + 2]) {{
+      if (lbItems[extra] && lbItems[extra].kind === 'image') {{
+        preloadImage(lbItems[extra].view || lbItems[extra].raw).catch(() => {{}});
+      }}
     }}
   }}
 }}
