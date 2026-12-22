@@ -4186,10 +4186,16 @@ function finishPendingSlideAnim() {{
   }}
 }}
 
+function wrapLbIdx(i) {{
+  const n = lbItems.length;
+  return n ? (((i % n) + n) % n) : 0;
+}}
+
 function syncNeighborSlots() {{
+  const n = lbItems.length;
   const lowMemIos = isIosOrIpadOs();
   const setSlot = (imgEl, idx) => {{
-    const it = lbItems[idx];
+    const it = n >= 2 ? lbItems[wrapLbIdx(idx)] : null;
     if (it && it.kind === 'image') {{
       const u = it.view || it.raw;
       if (imgEl.getAttribute('src') !== u) imgEl.src = u;
@@ -4204,13 +4210,13 @@ function syncNeighborSlots() {{
     // Free previous slide GPU texture during iOS slideshow to prevent WebKit Jetsam OOM
     lbImgPrev.hidden = true;
     lbImgPrev.removeAttribute('src');
-    setSlot(lbImgNext, (lbIdx + 1) % lbItems.length);
+    setSlot(lbImgNext, lbIdx + 1);
     return;
   }}
   setSlot(lbImgPrev, lbIdx - 1);
   setSlot(lbImgNext, lbIdx + 1);
-  if (!lowMemIos) {{
-    for (const extra of [lbIdx - 2, lbIdx + 2]) {{
+  if (!lowMemIos && n >= 3) {{
+    for (const extra of [wrapLbIdx(lbIdx - 2), wrapLbIdx(lbIdx + 2)]) {{
       if (lbItems[extra] && lbItems[extra].kind === 'image') {{
         preloadImage(lbItems[extra].view || lbItems[extra].raw).catch(() => {{}});
       }}
@@ -4230,11 +4236,11 @@ function rotateTrackSlots(dir) {{
 
 function slideTrackTo(dir) {{
   finishPendingSlideAnim();
-  const targetIdx = lbIdx + dir;
-  if (targetIdx < 0 || targetIdx >= lbItems.length) {{
+  if (lbItems.length < 2) {{
     setTrackPosition(-33.333333, 0, true);
     return;
   }}
+  const targetIdx = wrapLbIdx(lbIdx + dir);
   const targetItem = lbItems[targetIdx];
   if (targetItem.kind !== 'image') {{
     setTrackPosition(-33.333333, 0, false);
@@ -4284,8 +4290,8 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false, preloade
   lbRaw.href = item.raw;
   lbDl.href = item.raw + '?download=1';
   if (!lb.hidden) syncLbUrl(item, false);
-  lbPrev.disabled = lbIdx === 0;
-  lbNext.disabled = lbIdx === lbItems.length - 1;
+  lbPrev.disabled = lbItems.length < 2;
+  lbNext.disabled = lbItems.length < 2;
   lbZout.hidden = item.kind !== 'image';
   lbZoom.hidden = false;
   lbZin.hidden = item.kind !== 'image';
@@ -4521,8 +4527,8 @@ document.addEventListener('click', (event) => {{
   }}
 }});
 
-lbPrev.addEventListener('click', (e) => {{ e.stopPropagation(); if (lbIdx > 0) showLb(lbIdx - 1); }});
-lbNext.addEventListener('click', (e) => {{ e.stopPropagation(); if (lbIdx < lbItems.length - 1) showLb(lbIdx + 1); }});
+lbPrev.addEventListener('click', (e) => {{ e.stopPropagation(); if (lbItems.length >= 2) {{ if (isImageActive()) slideTrackTo(-1); else showLb(wrapLbIdx(lbIdx - 1)); }} }});
+lbNext.addEventListener('click', (e) => {{ e.stopPropagation(); if (lbItems.length >= 2) {{ if (isImageActive()) slideTrackTo(1); else showLb(wrapLbIdx(lbIdx + 1)); }} }});
 lbZout.addEventListener('click', (e) => {{ e.stopPropagation(); stepZoom(-1); }});
 lbZoom.addEventListener('click', (e) => {{
   e.stopPropagation();
@@ -4619,8 +4625,7 @@ lbStage.addEventListener('wheel', (e) => {{
         wheelSwipeX = 0;
         wheelSwipeLocked = true;
         wheelLastAdvanceTime = now;
-        const nextIdx = lbIdx + dir;
-        if (nextIdx >= 0 && nextIdx < lbItems.length) showLb(nextIdx);
+        if (lbItems.length >= 2) showLb(wrapLbIdx(lbIdx + dir));
       }}
     }}
     return;
@@ -4692,8 +4697,8 @@ document.addEventListener('keydown', (event) => {{
   else if (onSelect || onLbInput || hasMod) return;
   else if ((event.key === 's' || event.key === 'S') && !onVideo && labelMgr) {{ event.preventDefault(); toggleCurrentLbFav(); }}
   else if ((event.key === 'l' || event.key === 'L') && !onVideo && labelMgr) {{ event.preventDefault(); toggleLbLabelPop(); }}
-  else if (event.key === 'ArrowLeft' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx > 0) {{ if (isImageActive()) slideTrackTo(-1); else showLb(lbIdx - 1); }} }}
-  else if (event.key === 'ArrowRight' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbIdx < lbItems.length - 1) {{ if (isImageActive()) slideTrackTo(1); else showLb(lbIdx + 1); }} }}
+  else if (event.key === 'ArrowLeft' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbItems.length >= 2) {{ if (isImageActive()) slideTrackTo(-1); else showLb(wrapLbIdx(lbIdx - 1)); }} }}
+  else if (event.key === 'ArrowRight' && (!onVideo || event.shiftKey)) {{ event.preventDefault(); if (lbItems.length >= 2) {{ if (isImageActive()) slideTrackTo(1); else showLb(wrapLbIdx(lbIdx + 1)); }} }}
   else if (event.key === 'ArrowUp' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(true); }}
   else if (event.key === 'ArrowDown' && !onVideo && isImageActive()) {{ event.preventDefault(); stepSlideSpeed(false); }}
   else if ((event.key === 'k' || event.key === 'K') && !onVideo && isImageActive() && lbFx) {{ event.preventDefault(); lbFx.cycleMode(lbKb); }}
@@ -4750,7 +4755,7 @@ lbStage.addEventListener('pointermove', (e) => {{
     panY = mouseDrag.basePanY + dy;
     applyCurTransform(false);
   }} else {{
-    const atEdge = (dx > 0 && lbIdx === 0) || (dx < 0 && lbIdx === lbItems.length - 1);
+    const atEdge = lbItems.length < 2;
     setTrackPosition(-33.333333, atEdge ? dx * 0.25 : dx, false);
   }}
 }});
@@ -4920,7 +4925,7 @@ lbStage.addEventListener('touchmove', (e) => {{
       panY = touchDrag.basePanY + dy;
       applyCurTransform(false);
     }} else if (touchDrag.moved && Math.abs(dx) > Math.abs(dy) * 0.8) {{
-      const atEdge = (dx > 0 && lbIdx === 0) || (dx < 0 && lbIdx === lbItems.length - 1);
+      const atEdge = lbItems.length < 2;
       setTrackPosition(-33.333333, atEdge ? dx * 0.25 : dx, false);
     }}
   }}
@@ -4936,8 +4941,8 @@ function endTouch(e) {{
       const stageW = lbStage.clientWidth || window.innerWidth;
       const isHoriz = Math.abs(vs.dx) > Math.abs(vs.dy) * 1.25;
       const shouldAdvance = isHoriz && (Math.abs(vs.dx) >= Math.max(48, stageW * 0.14) || (Math.abs(vs.dx) >= 28 && vel > 0.35));
-      if (shouldAdvance && vs.dx < 0 && lbIdx < lbItems.length - 1) showLb(lbIdx + 1);
-      else if (shouldAdvance && vs.dx > 0 && lbIdx > 0) showLb(lbIdx - 1);
+      if (shouldAdvance && vs.dx < 0 && lbItems.length >= 2) showLb(wrapLbIdx(lbIdx + 1));
+      else if (shouldAdvance && vs.dx > 0 && lbItems.length >= 2) showLb(wrapLbIdx(lbIdx - 1));
     }}
     return;
   }}
@@ -4999,8 +5004,8 @@ function endTouch(e) {{
   const stageW = lbStage.clientWidth || window.innerWidth;
   const isHoriz = Math.abs(td.dx) > Math.abs(td.dy) * 1.1;
   const shouldAdvance = isHoriz && (Math.abs(td.dx) >= stageW * 0.16 || (Math.abs(td.dx) >= 24 && vel > 0.3));
-  if (shouldAdvance && td.dx < 0 && lbIdx < lbItems.length - 1) slideTrackTo(1);
-  else if (shouldAdvance && td.dx > 0 && lbIdx > 0) slideTrackTo(-1);
+  if (shouldAdvance && td.dx < 0 && lbItems.length >= 2) slideTrackTo(1);
+  else if (shouldAdvance && td.dx > 0 && lbItems.length >= 2) slideTrackTo(-1);
   else setTrackPosition(-33.333333, 0, true);
 }}
 lbStage.addEventListener('touchend', endTouch, {{passive: false}});
