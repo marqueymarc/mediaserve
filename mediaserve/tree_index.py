@@ -109,15 +109,18 @@ def _classify(name: str, is_dir: bool) -> tuple[str, str]:
 class RootTreeIndex:
     """Thread-safe per-root in-memory snapshot of all files & folders."""
 
-    SOFT_TTL_SECS = 60.0   # trigger quiet background refresh after 60s
-    HARD_TTL_SECS = 300.0  # force sync refresh if older than 5m
+    SOFT_TTL_SECS = 300.0   # trigger quiet background refresh after 5m
+    HARD_TTL_SECS = 1800.0  # force sync refresh if older than 30m
 
     def __init__(self, mount_point: Path, finder_tags: FinderTagCache, hidden_names: frozenset[str]) -> None:
         self.mount_point = mount_point
         self.finder_tags = finder_tags
         self.hidden_names = hidden_names
         self._lock = threading.Lock()
+        self._dot_lock = threading.Lock()
         self._entries: list[TreeEntry] | None = None
+        self._dot_dirs: list[tuple[str, str, TreeEntry]] = []
+        self._dot_entries: list[TreeEntry] | None = None
         self._built_at: float = 0.0
         self._building: bool = False
         self._ready_ev = threading.Event()
@@ -125,6 +128,8 @@ class RootTreeIndex:
     def invalidate(self) -> None:
         with self._lock:
             self._entries = None
+            self._dot_dirs = []
+            self._dot_entries = None
             self._built_at = 0.0
 
     def _scan_subtree(
@@ -132,15 +137,17 @@ class RootTreeIndex:
         dir_full: str,
         rel_prefix: str,
         in_dot_tree: bool,
-    ) -> tuple[list[TreeEntry], bool]:
+        skip_dots: bool = True,
+    ) -> tuple[list[TreeEntry], bool, list[tuple[str, str, TreeEntry]]]:
         """Recursively scan a directory with os.scandir() (zero stat(), zero getxattr())."""
         out: list[TreeEntry] = []
+        dot_dirs: list[tuple[str, str, TreeEntry]] = []
         any_media = False
         try:
             with os.scandir(dir_full) as it:
                 raw_entries = list(it)
         except OSError:
-            return out, False
+            return out, False, dot_dirs
 
         dirs_to_walk: list[tuple[str, str, TreeEntry, bool]] = []
         for de in raw_entries:
@@ -169,33 +176,42 @@ class RootTreeIndex:
             )
             out.append(te)
             if is_dir:
-                dirs_to_walk.append((full_path, rel_clean, te, is_dot))
-            elif te.has_media:
+                if skip_dots and is_dot:
+                    dot_dirs.append((full_path, rel_clean, te))
+                else:
+                    dirs_to_walk.append((full_path, rel_clean, te, is_dot))
+            elif te.has_media and (not skip_dots or not is_dot):
                 any_media = True
 
         for sub_full, sub_rel, dir_te, sub_dot in dirs_to_walk:
-            sub_entries, sub_has_media = self._scan_subtree(sub_full, sub_rel, sub_dot)
+            sub_entries, sub_has_media, sub_dots = self._scan_subtree(
+                sub_full, sub_rel, sub_dot, skip_dots=skip_dots
+            )
             dir_te.has_media = sub_has_media
-            if sub_has_media:
+            if sub_has_media and (not skip_dots or not sub_dot):
                 any_media = True
             out.extend(sub_entries)
+            if sub_dots:
+                dot_dirs.extend(sub_dots)
 
-        return out, any_media
+        return out, any_media, dot_dirs
 
-    def _build_snapshot(self) -> list[TreeEntry]:
+    def _build_snapshot(self) -> tuple[list[TreeEntry], list[tuple[str, str, TreeEntry]]]:
         if not self.mount_point.is_dir():
-            return []
+            return [], []
         root_real = os.path.realpath(str(self.mount_point))
 
-        # Scan top-level entries, then fan out top-level subdirectories in parallel
+        # Scan top-level entries, then fan out top-level subdirectories in parallel.
+        # Dot-directories (e.g. .archive, .git) are deferred until show_hidden=True is requested.
         try:
             with os.scandir(root_real) as it:
                 top_raw = list(it)
         except OSError:
-            return []
+            return [], []
 
         top_entries: list[TreeEntry] = []
         sub_jobs: list[tuple[str, str, TreeEntry, bool]] = []
+        dot_dirs: list[tuple[str, str, TreeEntry]] = []
         for de in top_raw:
             name = de.name
             if name in self.hidden_names:
@@ -221,36 +237,43 @@ class RootTreeIndex:
             )
             top_entries.append(te)
             if is_dir:
-                sub_jobs.append((full_path, name, te, is_dot))
+                if is_dot:
+                    dot_dirs.append((full_path, name, te))
+                else:
+                    sub_jobs.append((full_path, name, te, is_dot))
 
         all_entries: list[TreeEntry] = list(top_entries)
         if len(sub_jobs) >= 2:
             workers = min(4, len(sub_jobs))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futs = [
-                    (dir_te, pool.submit(self._scan_subtree, sub_full, sub_rel, sub_dot))
+                    (dir_te, pool.submit(self._scan_subtree, sub_full, sub_rel, sub_dot, True))
                     for sub_full, sub_rel, dir_te, sub_dot in sub_jobs
                 ]
                 for dir_te, fut in futs:
-                    sub_entries, sub_has_media = fut.result()
+                    sub_entries, sub_has_media, sub_dots = fut.result()
                     dir_te.has_media = sub_has_media
                     all_entries.extend(sub_entries)
+                    if sub_dots:
+                        dot_dirs.extend(sub_dots)
         else:
             for sub_full, sub_rel, dir_te, sub_dot in sub_jobs:
-                sub_entries, sub_has_media = self._scan_subtree(sub_full, sub_rel, sub_dot)
+                sub_entries, sub_has_media, sub_dots = self._scan_subtree(sub_full, sub_rel, sub_dot, True)
                 dir_te.has_media = sub_has_media
                 all_entries.extend(sub_entries)
+                if sub_dots:
+                    dot_dirs.extend(sub_dots)
 
-        return all_entries
+        return all_entries, dot_dirs
 
     def _populate_finder_tags_bg(self, entries: list[TreeEntry]) -> None:
-        """Phase 2: populate Finder tags on entries quietly in the background."""
+        """Phase 2: populate Finder tags on visible entries quietly in the background."""
         if not entries or not self.mount_point.is_dir():
             return
         root_real = os.path.realpath(str(self.mount_point))
         dir_memo: dict[str, list[dict[str, Any]]] = {}
         for te in entries:
-            if not te.fs_loaded:
+            if not te.is_dot and not te.fs_loaded:
                 d, inh = self.finder_tags.get_with_inheritance(te.full_path, root_real, dir_memo)
                 te.fs_tags = d
                 te.fs_inherited_tags = inh
@@ -283,10 +306,13 @@ class RootTreeIndex:
 
         def _worker() -> None:
             entries: list[TreeEntry] | None = None
+            dot_dirs: list[tuple[str, str, TreeEntry]] = []
             try:
-                entries = self._build_snapshot()
+                entries, dot_dirs = self._build_snapshot()
                 with self._lock:
                     self._entries = entries
+                    self._dot_dirs = dot_dirs
+                    self._dot_entries = None
                     self._built_at = time.monotonic()
             except OSError:
                 pass
@@ -294,13 +320,31 @@ class RootTreeIndex:
                 with self._lock:
                     self._building = False
                     self._ready_ev.set()
-            if entries:
-                self._populate_finder_tags_bg(entries)
 
         threading.Thread(target=_worker, name="mediaserve-tree-index", daemon=True).start()
 
-    def get_snapshot(self) -> tuple[list[TreeEntry], bool]:
-        """Return (entries, still_building). Phase 1 scandir completes in <1s even on large drives."""
+    def _ensure_dot_entries(self) -> list[TreeEntry]:
+        with self._lock:
+            if self._dot_entries is not None:
+                return self._dot_entries
+            dot_dirs = list(self._dot_dirs)
+        if not dot_dirs:
+            return []
+        with self._dot_lock:
+            with self._lock:
+                if self._dot_entries is not None:
+                    return self._dot_entries
+            extra: list[TreeEntry] = []
+            for sub_full, sub_rel, dir_te in dot_dirs:
+                sub_entries, sub_has_media, _ = self._scan_subtree(sub_full, sub_rel, True, skip_dots=False)
+                dir_te.has_media = sub_has_media
+                extra.extend(sub_entries)
+            with self._lock:
+                self._dot_entries = extra
+            return extra
+
+    def get_snapshot(self, include_dots: bool = False) -> tuple[list[TreeEntry], bool]:
+        """Return (entries, still_building). Phase 1 scandir skips dot-subtrees for sub-second startup."""
         now = time.monotonic()
         with self._lock:
             entries = self._entries
@@ -311,11 +355,21 @@ class RootTreeIndex:
             if age >= self.SOFT_TTL_SECS and not building:
                 self.warm_async(force=True)
             if age < self.HARD_TTL_SECS:
+                if include_dots:
+                    extra = self._ensure_dot_entries()
+                    if extra:
+                        return list(entries) + extra, False
                 return entries, False
 
         self.warm_async(force=(entries is None or age >= self.HARD_TTL_SECS))
         ready = self._ready_ev.wait(timeout=25.0)
         with self._lock:
             if self._entries is not None:
-                return list(self._entries), False
-            return [], (not ready)
+                base = list(self._entries)
+            else:
+                return [], (not ready)
+        if include_dots:
+            extra = self._ensure_dot_entries()
+            if extra:
+                return base + extra, False
+        return base, False

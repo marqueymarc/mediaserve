@@ -1876,9 +1876,6 @@ if (_isStandalonePwa) {{
         if still_building and not snapshot:
             self._send_json(200, {"results": [], "truncated": False, "indexing": True}, head_only=head_only)
             return
-        root_real = os.path.realpath(str(rt.mount.mount_point))
-        fs_dir_memo: dict[str, list[dict[str, Any]]] = {}
-        need_fs_for_filter = bool(req_labels) or ast_needs_finder_tags(q_ast)
         max_results = 2000
         matched: list[tuple[Any, str, bool, list[str], list[str]]] = []
         truncated = False
@@ -1911,11 +1908,7 @@ if (_isStandalonePwa) {{
             if hidden_only and not item_hidden:
                 continue
             direct_lbls, inherited_lbls = label_index.effective_for_path(te.path)
-            if need_fs_for_filter and not te.fs_loaded:
-                rt.tree_index.ensure_entry_finder_tags(te, root_real, fs_dir_memo)
-            if te.fs_tags or te.fs_inherited_tags:
-                label_index.register_finder_tags(te.fs_tags + te.fs_inherited_tags)
-            eff_lbl_set = set(direct_lbls) | set(inherited_lbls) | {t["id"] for t in te.fs_tags} | {t["id"] for t in te.fs_inherited_tags}
+            eff_lbl_set = set(direct_lbls) | set(inherited_lbls)
             if req_labels:
                 if label_mode == "any":
                     if not any(label_index.matches_label_query(rl, eff_lbl_set) for rl in req_labels):
@@ -1966,8 +1959,6 @@ if (_isStandalonePwa) {{
         for te, rel_from_base, item_hidden, direct_lbls, inherited_lbls in matched:
             if not te.ensure_stat():
                 continue
-            if not te.fs_loaded:
-                rt.tree_index.ensure_entry_finder_tags(te, root_real, fs_dir_memo)
             results.append({
                 "name": te.name,
                 "rel": rel_from_base,
@@ -2137,7 +2128,6 @@ if (_isStandalonePwa) {{
             parent_href = prefix + ("/".join(quote(p, safe="") for p in parent_parts) + "/" if parent_parts else "")
 
         initial_items = []
-        fs_dir_cache: dict[str, list[dict[str, Any]]] = {}
         for e in entries:
             name = e["name"]
             is_dir = e["is_dir"]
@@ -2150,7 +2140,6 @@ if (_isStandalonePwa) {{
                 )
             )
             rel_from_root = "/" + (f"{decoded_rel}/{name}" if decoded_rel else name)
-            fs_direct, fs_inherited = rt.finder_tags.get_with_inheritance(directory / name, root_real, fs_dir_cache)
             initial_items.append({
                 "name": name,
                 "rel": name,
@@ -2164,27 +2153,22 @@ if (_isStandalonePwa) {{
                 "has_thumb": rt.config.thumbs_enabled and (not is_dir) and (ext in ALL_THUMB_EXTS),
                 "needs_view": (not is_dir) and (ext in CONVERT_IMAGE_EXTS),
                 "is_hidden": bool(e.get("is_hidden")),
-                "fs_tags": fs_direct,
-                "fs_inherited_tags": fs_inherited,
                 "icon": icon_for(name, is_dir),
             })
 
         cur_dir_info = None
         if decoded_rel:
-            cur_fs_direct, cur_fs_inh = rt.finder_tags.get_with_inheritance(directory, root_real, fs_dir_cache)
             cur_dir_info = {
                 "path": "/" + decoded_rel,
                 "name": decoded_rel.split("/")[-1],
                 "is_hidden": is_path_hidden(decoded_rel, hidden_paths) if hidden_paths else False,
-                "fs_tags": cur_fs_direct,
-                "fs_inherited_tags": cur_fs_inh,
             }
         cur_dir_info_json = json.dumps(cur_dir_info, ensure_ascii=False).replace("</", "<\\/")
         _, raw_label_data, labels_etag = rt.labels.get()
         vis_label_data = filter_labels_for_visibility(raw_label_data, rt.config.hidden_paths, unlocked, is_path_hidden)
         labels_writable = rt.labels.is_writable()
         rt.tree_index.warm_async()
-        initial_finder_tags_json = json.dumps(rt.finder_tags.known_tags(), ensure_ascii=False).replace("</", "<\\/")
+        initial_finder_tags_json = "[]"
         initial_labels_json = json.dumps(vis_label_data, ensure_ascii=False).replace("</", "<\\/")
         initial_json = json.dumps(initial_items, ensure_ascii=False).replace("</", "<\\/")
         hidden_toggle_href = "?all=0" if show_hidden else "?all=1"
