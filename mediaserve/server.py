@@ -42,6 +42,7 @@ from .labels import (
     LabelStore,
     PreconditionFailedError,
     ReadOnlyRootError,
+    ast_needs_finder_tags,
     compute_etag,
     encode_labels,
     filter_labels_for_visibility,
@@ -237,7 +238,9 @@ class MediaServeHTTPServer(ThreadingHTTPServer):
                 else:
                     if existing:
                         existing.cleanup()
-                    new_map[rc.slug] = RootRuntime(rc)
+                    rt_new = RootRuntime(rc)
+                    rt_new.tree_index.warm_async()
+                    new_map[rc.slug] = rt_new
             for slug, rt in old.items():
                 if slug not in new_map:
                     rt.cleanup()
@@ -1869,13 +1872,13 @@ if (_isStandalonePwa) {{
         base_prefix = (base_rel_clean + "/") if base_rel_clean else ""
         base_prefix_len = len(base_prefix)
 
-        snapshot, still_building = rt.tree_index.get_snapshot()
+        snapshot, still_building = rt.tree_index.get_snapshot(include_dots=show_hidden)
         if still_building and not snapshot:
             self._send_json(200, {"results": [], "truncated": False, "indexing": True}, head_only=head_only)
             return
         root_real = os.path.realpath(str(rt.mount.mount_point))
         fs_dir_memo: dict[str, list[dict[str, Any]]] = {}
-        need_fs_for_filter = bool(req_labels) or (q_ast is not None)
+        need_fs_for_filter = bool(req_labels) or ast_needs_finder_tags(q_ast)
         max_results = 2000
         matched: list[tuple[Any, str, bool, list[str], list[str]]] = []
         truncated = False
@@ -2251,6 +2254,12 @@ header{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:ce
 .crumbs .sep{{color:var(--muted);margin:0 .25rem;font-weight:400}}
 .controls{{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}}
 input[type="search"]{{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--border);border-radius:4px;padding:.32rem .6rem;min-width:11rem}}
+.filter-wrap{{position:relative;display:inline-flex;align-items:center}}
+.filter-wrap input[type="search"]{{padding-right:1.95rem}}
+.filter-wrap input[type="search"]::-webkit-search-cancel-button{{-webkit-appearance:none;appearance:none}}
+.filter-clear{{position:absolute;right:.26rem;top:50%;transform:translateY(-50%);width:1.55rem;height:1.55rem;border:0;border-radius:999px;background:transparent;color:var(--muted);font:600 .88rem/1 system-ui,sans-serif;display:grid;place-items:center;cursor:pointer;padding:0}}
+.filter-clear:hover,.filter-clear:active{{color:var(--accent);background:var(--hover)}}
+.filter-clear[hidden]{{display:none}}
 .btn{{font:inherit;font-size:.86rem;color:var(--ink);background:var(--field);border:1px solid var(--border);border-radius:4px;padding:.32rem .68rem;text-decoration:none;cursor:pointer}}
 .btn:hover{{border-color:var(--accent);color:var(--accent)}}
 .btn[aria-pressed="true"]{{background:var(--accent);border-color:var(--accent);color:#fff}}
@@ -2443,7 +2452,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <header>
 <nav class="crumbs" aria-label="Breadcrumb">{" <span class='sep'>/</span> ".join(crumbs)}</nav>
 <div class="controls">
-<input id="filter" type="search" placeholder="Search files &amp; labels… (e.g. label:fav ext:mp4)" title='Supports: "exact phrase", OR, NOT, -exclude, (grouping), label:, ext:, type:, path:, is:hidden, is:labeled, is:fav' autocomplete="off" aria-label="Search files and labels">
+<span class="filter-wrap"><input id="filter" type="search" placeholder="Search files &amp; labels… (e.g. label:fav ext:mp4)" title='Supports: "exact phrase", OR, NOT, -exclude, (grouping), label:, ext:, type:, path:, is:hidden, is:labeled, is:fav' autocomplete="off" aria-label="Search files and labels"><button id="filter-clear" class="filter-clear" type="button" aria-label="Clear search" title="Clear search (Esc)" hidden>✕</button></span>
 <button id="rec-btn" class="btn" type="button" aria-pressed="false" title="Include all subfolders (persists across folders)">Recursive</button>
 <div class="vtoggle" role="group" aria-label="View mode">
 <button id="v-list" type="button" aria-pressed="true">List</button>
@@ -2626,7 +2635,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <button id="lb-next" class="lb-nav lb-next" type="button" aria-label="Next">›</button>
 </div>
 </div>
-<script src="{html.escape(prefix)}slideshow-fx.js"></script>
+<script src="{html.escape(prefix)}slideshow-fx.js?v=2"></script>
 <script src="{html.escape(prefix)}labels-ui.js"></script>
 <script>
 'use strict';
@@ -2650,6 +2659,7 @@ const BATCH = 80;
 const mainEl = document.querySelector('main');
 const topChrome = document.getElementById('top-chrome');
 const filter = document.getElementById('filter');
+const filterClear = document.getElementById('filter-clear');
 const recBtn = document.getElementById('rec-btn');
 const listEl = document.getElementById('list-view');
 const rowsBody = document.getElementById('rows');
@@ -3068,26 +3078,62 @@ function captureVisibleAnchors(limit = 10) {{
 
 function scrollToFirstMatchingAnchor(anchors) {{
   if (!anchors || !anchors.length) return;
+  // Build candidate list: exact visible anchors first, then parent folder fallbacks
+  const candidates = [];
+  const seen = new Set();
+  for (const p of anchors) {{
+    if (p && !seen.has(p)) {{ seen.add(p); candidates.push(p); }}
+  }}
+  for (const p of anchors) {{
+    let probe = String(p || '');
+    while (probe.lastIndexOf('/') > 0) {{
+      probe = probe.slice(0, probe.lastIndexOf('/'));
+      if (!seen.has(probe)) {{ seen.add(probe); candidates.push(probe); }}
+    }}
+  }}
   let matchIdx = -1;
   let matchPath = '';
-  for (const p of anchors) {{
+  for (const p of candidates) {{
     const idx = activeItems.findIndex((it) => it.path === p);
     if (idx >= 0) {{ matchIdx = idx; matchPath = p; break; }}
+  }}
+  // If not visible because an ancestor folder is collapsed in recursive mode, expand its ancestors
+  if (matchIdx < 0 && recursive && collapsedDirs.size) {{
+    for (const p of anchors) {{
+      const rawIt = rawItems.find((it) => it.path === p);
+      if (rawIt) {{
+        let changed = false;
+        for (const d of [...collapsedDirs]) {{
+          if (rawIt.rel.startsWith(d + '/')) {{
+            collapsedDirs.delete(d);
+            changed = true;
+          }}
+        }}
+        if (changed) {{
+          saveCollapsedDirs();
+          applyCollapseFilter();
+          const idx = activeItems.findIndex((it) => it.path === p);
+          if (idx >= 0) {{ matchIdx = idx; matchPath = p; break; }}
+        }}
+      }}
+    }}
   }}
   if (matchIdx < 0) {{
     window.scrollTo({{top: 0, behavior: 'instant'}});
     return;
   }}
-  while (matchIdx >= rendered && rendered < activeItems.length) appendBatch();
+  const targetRendered = Math.min(activeItems.length, matchIdx + BATCH);
+  while (rendered < targetRendered) appendBatch();
   const container = viewMode === 'grid' ? gridEl : rowsBody;
   const sel = viewMode === 'grid' ? 'a.card[data-item-path]' : 'tr[data-item-path]';
   for (const el of container.querySelectorAll(sel)) {{
     if (el.dataset.itemPath === matchPath) {{
       const chromeH = (topChrome && !topChrome.classList.contains('nav-hidden'))
         ? topChrome.getBoundingClientRect().height
-        : 0;
+        : (topChrome ? topChrome.offsetHeight : 0);
       const targetY = Math.max(0, window.scrollY + el.getBoundingClientRect().top - chromeH - 10);
       window.scrollTo({{top: targetY, behavior: 'instant'}});
+      if (viewMode === 'list') selectRowByPath(matchPath, false);
       return;
     }}
   }}
@@ -3233,18 +3279,43 @@ for (const b of sortButtons) {{
     refreshList(true);
   }});
 }}
+function syncFilterClearBtn() {{
+  if (filterClear) filterClear.hidden = !filter.value.length;
+}}
+function clearFilterInput() {{
+  if (!filter.value) return;
+  clearTimeout(filterTimer);
+  filter.value = '';
+  syncFilterClearBtn();
+  syncFilterUrlParams();
+  refreshList(true);
+}}
 filter.addEventListener('input', () => {{
+  syncFilterClearBtn();
   clearTimeout(filterTimer);
   filterTimer = setTimeout(() => {{
     syncFilterUrlParams();
     refreshList(true);
   }}, recursive ? 240 : 60);
 }});
+filter.addEventListener('keydown', (e) => {{
+  if (e.key === 'Escape' && filter.value) {{
+    e.preventDefault();
+    clearFilterInput();
+  }}
+}});
+if (filterClear) {{
+  filterClear.addEventListener('click', () => {{
+    clearFilterInput();
+    filter.focus();
+  }});
+}}
 for (const tipBtn of document.querySelectorAll('.search-tip-chip[data-example]')) {{
   tipBtn.addEventListener('click', () => {{
     const ex = tipBtn.dataset.example || '';
     const cur = filter.value.trim();
     filter.value = cur ? (cur + ' ' + ex) : ex;
+    syncFilterClearBtn();
     filter.focus();
     syncFilterUrlParams();
     refreshList(true);
@@ -3333,6 +3404,7 @@ if (INITIAL_URL_PARAMS.get('rec') === '1' || INITIAL_VIEW_PARAM.includes('/')) {
 if (INITIAL_URL_PARAMS.get('q')) {{
   filter.value = INITIAL_URL_PARAMS.get('q');
 }}
+syncFilterClearBtn();
 if (labelMgr && INITIAL_URL_PARAMS.getAll('label').length) {{
   labelMgr.setActiveLabels(INITIAL_URL_PARAMS.getAll('label'), INITIAL_URL_PARAMS.get('label_mode') || 'all', false);
 }}
@@ -3377,6 +3449,7 @@ let zoomScale = 1;
 let panX = 0, panY = 0;
 let vidFill = false;
 let slideTimer = null;
+let slideGen = 0;
 let slideSec = 4;
 let toastTimer = null;
 let slideAnimTimer = null;
@@ -3955,32 +4028,57 @@ function releaseSlideWakeLock() {{
   }} catch {{}}
 }}
 function stopSlideTimer() {{
-  if (slideTimer) {{ clearInterval(slideTimer); slideTimer = null; }}
+  slideGen++;
+  if (slideTimer) {{ clearTimeout(slideTimer); slideTimer = null; }}
   releaseSlideWakeLock();
 }}
 function startSlideTimer() {{
-  if (slideTimer) {{ clearInterval(slideTimer); slideTimer = null; }}
+  const gen = ++slideGen;
+  if (slideTimer) {{ clearTimeout(slideTimer); slideTimer = null; }}
   acquireSlideWakeLock();
-  slideTimer = setInterval(() => {{
-    if (lb.hidden || !lbItems.length || lbMode !== 'slideshow') {{
-      stopSlideTimer();
-      return;
-    }}
-    const n = lbItems.length;
-    let nextCand = (lbIdx + 1) % n;
-    for (let step = 1; step <= n; step++) {{
-      const cand = (lbIdx + step) % n;
-      if (lbItems[cand].kind === 'image') {{
-        nextCand = cand;
-        break;
+  const scheduleNext = () => {{
+    if (gen !== slideGen || lb.hidden || !lbItems.length || lbMode !== 'slideshow') return;
+    slideTimer = setTimeout(() => {{
+      slideTimer = null;
+      if (gen !== slideGen || lb.hidden || !lbItems.length || lbMode !== 'slideshow') {{
+        if (lbMode !== 'slideshow' || lb.hidden) stopSlideTimer();
+        return;
       }}
-    }}
-    if (lbFx && lbItems[nextCand] && lbItems[nextCand].kind === 'image') {{
-      lbFx.crossfade(lbImgCur, () => showLb(nextCand, true));
-    }} else {{
-      showLb(nextCand, true);
-    }}
-  }}, slideSec * 1000);
+      const n = lbItems.length;
+      let nextCand = -1;
+      for (let step = 1; step < n; step++) {{
+        const cand = (lbIdx + step) % n;
+        if (lbItems[cand].kind === 'image') {{
+          nextCand = cand;
+          break;
+        }}
+      }}
+      if (nextCand < 0) {{
+        stopSlideTimer();
+        lbMode = 'browse';
+        syncModeUi();
+        showLbToast('Only 1 image in current filter');
+        return;
+      }}
+      const nextItem = lbItems[nextCand];
+      if (lbFx && nextItem && nextItem.kind === 'image') {{
+        const nextUrl = nextItem.view || nextItem.raw;
+        preloadImage(nextUrl).then((preImg) => {{
+          if (gen !== slideGen || lb.hidden || lbMode !== 'slideshow') return;
+          lbFx.crossfade(lbImgCur, () => showLb(nextCand, true, true, preImg));
+          if (gen === slideGen && lbMode === 'slideshow' && !lb.hidden) scheduleNext();
+        }}).catch(() => {{
+          if (gen !== slideGen || lb.hidden || lbMode !== 'slideshow') return;
+          showLb(nextCand, true);
+          if (gen === slideGen && lbMode === 'slideshow' && !lb.hidden) scheduleNext();
+        }});
+      }} else {{
+        showLb(nextCand, true);
+        if (gen === slideGen && lbMode === 'slideshow' && !lb.hidden) scheduleNext();
+      }}
+    }}, slideSec * 1000);
+  }};
+  scheduleNext();
   syncModeUi();
 }}
 function stepSlideSpeed(faster) {{
@@ -4033,6 +4131,11 @@ function toggleSlide() {{
     return;
   }}
   if (!isImageActive()) return;
+  const imgCount = lbItems.filter((it) => it.kind === 'image').length;
+  if (imgCount < 2) {{
+    showLbToast('Only 1 image in current filter');
+    return;
+  }}
   overBar = false;
   slideMenuOpen = false;
   closeLbLabelPop();
@@ -4176,7 +4279,7 @@ function slideTrackTo(dir) {{
   slideAnimTimer = setTimeout(finalize, 380);
 }}
 
-async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
+async function showLb(idx, fromSlide = false, instantFromTrack = false, preloadedImg = null) {{
   if (!lbItems.length) return;
   if (!fromSlide && lbMode === 'slideshow') startSlideTimer();
   lbIdx = Math.max(0, Math.min(idx, lbItems.length - 1));
@@ -4190,10 +4293,6 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
   zoomScale = 1;
   panX = 0;
   panY = 0;
-  lbImgCur.classList.remove('anim');
-  lbImgCur.style.transition = '';
-  lbImgCur.style.transformOrigin = '';
-  lbImgCur.style.transform = '';
 
   lbTitle.textContent = item.title;
   lbCount.textContent = (lbIdx + 1) + ' / ' + lbItems.length;
@@ -4218,23 +4317,30 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
     }}
     const targetUrl = item.view || item.raw;
     lbTrack.hidden = false;
-    const commitImage = () => {{
+    const commitImage = (loadedImg) => {{
       if (seq !== lbLoadSeq || lb.hidden) return;
+      lbImgCur.classList.remove('anim');
       if (lbImgCur.getAttribute('src') !== targetUrl) lbImgCur.src = targetUrl;
       lbImgCur.hidden = false;
       lbMsg.hidden = true;
       setTrackPosition(-33.333333, 0, false);
       syncModeUi();
       syncNeighborSlots();
-      if (lbMode === 'slideshow' && lbFx && lbFx.isActive()) lbFx.startKenBurns(lbImgCur);
+      if (lbMode === 'slideshow' && lbFx && lbFx.isActive()) {{
+        lbFx.startKenBurns(lbImgCur, loadedImg || preloadedImg);
+      }} else {{
+        lbImgCur.style.transition = '';
+        lbImgCur.style.transformOrigin = '';
+        lbImgCur.style.transform = '';
+      }}
     }};
     if (instantFromTrack || (lbImgCur.getAttribute('src') === targetUrl && lbImgCur.complete && lbImgCur.naturalWidth > 0)) {{
-      commitImage();
+      commitImage(preloadedImg);
       return;
     }}
     const hasCurrent = !lbImgCur.hidden && Boolean(lbImgCur.getAttribute('src')) && lbImgCur.naturalWidth > 0;
     if (!hasCurrent) lbImgCur.hidden = true;
-    preloadImage(targetUrl).then(commitImage).catch(() => {{
+    preloadImage(targetUrl).then((loadedImg) => commitImage(loadedImg)).catch(() => {{
       if (seq !== lbLoadSeq || lb.hidden) return;
       lbImgCur.hidden = true;
       lbMsg.textContent = 'Could not render image — try Raw or Download above.';
@@ -4242,6 +4348,10 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
       showLbChrome(false);
     }});
   }} else if (item.kind === 'video') {{
+    lbImgCur.classList.remove('anim');
+    lbImgCur.style.transition = '';
+    lbImgCur.style.transformOrigin = '';
+    lbImgCur.style.transform = '';
     lb.classList.add('video-active');
     lbTrack.hidden = true;
     stopSlideTimer();
@@ -4252,6 +4362,10 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false) {{
     showLbChrome(false);
     if (VIDEO_AUTOPLAY) lbVid.play().catch(() => {{}});
   }} else if (item.kind === 'legacy-video') {{
+    lbImgCur.classList.remove('anim');
+    lbImgCur.style.transition = '';
+    lbImgCur.style.transformOrigin = '';
+    lbImgCur.style.transform = '';
     lb.classList.add('video-active');
     lbTrack.hidden = true;
     stopSlideTimer();
