@@ -2681,6 +2681,7 @@ let sortOrder = {json.dumps(order)};
 let rawItems = [];
 let activeItems = [];
 let recursiveCatalog = null; // cached full recursive list for CUR_DIR when not truncated
+let isRootSearchActive = false;
 const COLLAPSED_STORAGE_KEY = LS_PREFIX + 'collapsed:' + CUR_DIR;
 let collapsedDirs = new Set();
 let selectedPath = '';
@@ -2941,10 +2942,10 @@ function appendBatch() {{
     let subSpan = '';
     const hasTopFolder = shouldShowCurDirRow();
     let depth = hasTopFolder ? 1 : 0;
-    if (recursive && it.rel.includes('/')) {{
+    if ((recursive || isRootSearchActive) && it.rel.includes('/')) {{
       const subDir = it.rel.slice(0, it.rel.lastIndexOf('/'));
       depth = Math.min(6, subDir.split('/').length + (hasTopFolder ? 1 : 0));
-      const fullSubDir = (CUR_DIR === '/' ? '' : CUR_DIR) + '/' + subDir;
+      const fullSubDir = it.path.slice(0, it.path.lastIndexOf('/'));
       const subHref = PREFIX + encPath(fullSubDir.replace(/^\\//, '')) + '/';
       subSpan = '<span class="rel-sub"><a href="' + escHtml(subHref) + '">' + escHtml(subDir) + '/</a></span>';
     }}
@@ -3131,7 +3132,13 @@ async function refreshList(preserveAnchor = false) {{
   const wantHiddenOnly = hiddenOnly;
   const activeLbls = labelMgr ? labelMgr.getActiveLabels() : [];
   const lblMode = labelMgr ? labelMgr.getLabelMode() : 'all';
-  const localSource = !recursive ? INITIAL_ITEMS : recursiveCatalog;
+  // Searches and label filters ALWAYS run across the entire root ('/')
+  const hasSearchOrLabel = Boolean(q || activeLbls.length > 0);
+  isRootSearchActive = hasSearchOrLabel;
+  const canUseLocal = hasSearchOrLabel
+    ? (CUR_DIR === '/' && recursive && recursiveCatalog !== null)
+    : (!recursive || recursiveCatalog !== null);
+  const localSource = canUseLocal ? (!recursive ? INITIAL_ITEMS : recursiveCatalog) : null;
   if (localSource !== null) {{
     if (recAbort) recAbort.abort();
     isTruncated = false;
@@ -3155,10 +3162,11 @@ async function refreshList(preserveAnchor = false) {{
 
   if (recAbort) recAbort.abort();
   recAbort = new AbortController();
-  summaryEl.textContent = 'Scanning subfolders…';
+  summaryEl.textContent = hasSearchOrLabel ? 'Searching root…' : 'Scanning subfolders…';
   try {{
-    const isUnfiltered = !q && allTypes && !wantHiddenOnly && !activeLbls.length;
-    let url = PREFIX + '_api/search?dir=' + encodeURIComponent(CUR_DIR) +
+    const searchDir = hasSearchOrLabel ? '/' : CUR_DIR;
+    const isUnfiltered = !hasSearchOrLabel && allTypes && !wantHiddenOnly;
+    let url = PREFIX + '_api/search?dir=' + encodeURIComponent(searchDir) +
       '&q=' + encodeURIComponent(q) +
       '&type=' + encodeURIComponent(typeQueryParam()) +
       '&sort=' + encodeURIComponent(sortBy) +
