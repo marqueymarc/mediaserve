@@ -2828,7 +2828,7 @@ function syncToolbar() {{
   }}
   for (const b of typeButtons) {{
     const t = b.dataset.type;
-    const pressed = t === 'all' ? allTypes : (!allTypes && selectedTypes.has(t));
+    const pressed = t === 'all' ? allTypes : (allTypes || selectedTypes.has(t));
     b.setAttribute('aria-pressed', String(pressed));
   }}
 }}
@@ -3262,14 +3262,17 @@ for (const b of typeButtons) {{
     const t = b.dataset.type;
     if (t === 'all') {{
       allTypes = true;
-      selectedTypes.clear();
+      selectedTypes = new Set(TYPE_KEYS);
     }} else if (allTypes) {{
       allTypes = false;
-      selectedTypes = new Set([t]);
+      selectedTypes = new Set(TYPE_KEYS.filter((k) => k !== t));
     }} else {{
       if (selectedTypes.has(t)) selectedTypes.delete(t);
       else selectedTypes.add(t);
-      if (selectedTypes.size === 0) allTypes = true;
+      if (selectedTypes.size === 0 || selectedTypes.size === TYPE_KEYS.length) {{
+        allTypes = true;
+        selectedTypes = new Set(TYPE_KEYS);
+      }}
     }}
     try {{ localStorage.setItem(LS_PREFIX + 'types', typeQueryParam()); }} catch {{}}
     refreshList(true);
