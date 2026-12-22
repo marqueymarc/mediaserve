@@ -3017,18 +3017,26 @@ function updateSummary() {{
   summaryEl.textContent = total.toLocaleString() + ' item' + (total === 1 ? '' : 's') + shownPart + truncPart + modePart + ' · Read-only';
 }}
 
-function isCollapsedDescendant(rel) {{
+function isCollapsedDescendant(rel, visibleDirRels) {{
   if (!recursive || !collapsedDirs.size) return false;
   for (const d of collapsedDirs) {{
+    if (visibleDirRels && !visibleDirRels.has(d)) continue;
     if (rel.startsWith(d + '/')) return true;
   }}
   return false;
 }}
 
+function filterVisibleByCollapse() {{
+  if (!collapsedDirs.size || !recursive) return rawItems;
+  const visibleDirRels = new Set();
+  for (const it of rawItems) {{
+    if (it.is_dir) visibleDirRels.add(it.rel);
+  }}
+  return rawItems.filter((it) => !isCollapsedDescendant(it.rel, visibleDirRels));
+}}
+
 function applyCollapseFilter() {{
-  activeItems = collapsedDirs.size && recursive
-    ? rawItems.filter((it) => !isCollapsedDescendant(it.rel))
-    : rawItems;
+  activeItems = filterVisibleByCollapse();
   rendered = 0;
   appendBatch();
 }}
@@ -5151,9 +5159,7 @@ function toggleFolderCollapse(rel, anchorPath = '') {{
   saveCollapsedDirs();
   // Lock min-height briefly so clearing rowsBody never causes the browser to clamp scrollY
   if (prevMinH > 0) rowsBody.style.minHeight = prevMinH + 'px';
-  activeItems = collapsedDirs.size && recursive
-    ? rawItems.filter((it) => !isCollapsedDescendant(it.rel))
-    : rawItems;
+  activeItems = filterVisibleByCollapse();
   const idx = anchorPath ? activeItems.findIndex((it) => it.path === anchorPath) : -1;
   const targetRendered = Math.min(activeItems.length, Math.max(prevRendered, idx >= 0 ? idx + BATCH : BATCH));
   rendered = 0;
