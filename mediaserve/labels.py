@@ -177,7 +177,7 @@ def read_finder_tags_with_inheritance(
 class FinderTagCache:
     """Thread-safe per-root TTL cache for macOS Finder tags (avoids repeated xattr syscalls)."""
 
-    TTL_SECS = 60.0
+    TTL_SECS = 300.0
 
     def __init__(self, mount_point: Path) -> None:
         self.mount_point = mount_point
@@ -832,6 +832,22 @@ def parse_search_query(raw: str) -> Any:
 
     ast = parse_or()
     return ast
+
+
+def ast_needs_finder_tags(ast: Any) -> bool:
+    """Return True only when the query explicitly filters by labels or Finder tags."""
+    if ast is None:
+        return False
+    if isinstance(ast, (_And, _Or)):
+        return any(ast_needs_finder_tags(c) for c in ast.children)
+    if isinstance(ast, _Not):
+        return ast_needs_finder_tags(ast.child)
+    if isinstance(ast, _Pred):
+        if ast.field in ("label", "tag"):
+            return True
+        if ast.field == "is" and ast.value in ("labeled", "tagged", "unlabeled", "untagged"):
+            return True
+    return False
 
 
 def matches_search_ast(

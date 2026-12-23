@@ -120,15 +120,17 @@ class LabelStoreUnitTests(unittest.TestCase):
             self.assertEqual(inherited, [{"id": "fs:red", "name": "Red", "color": 6}])
 
     def test_root_tree_index_deferred_stat_and_has_media(self) -> None:
-        from mediaserve.labels import FinderTagCache
+        from mediaserve.labels import FinderTagCache, ast_needs_finder_tags, parse_search_query
         from mediaserve.tree_index import RootTreeIndex
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "WithMedia" / "Sub").mkdir(parents=True)
             (root / "EmptyDir").mkdir()
+            (root / ".archive" / "Deep").mkdir(parents=True)
             (root / "WithMedia" / "Sub" / "pic.jpg").write_bytes(b"\xff\xd8\xff\xd9")
             (root / "EmptyDir" / "readme.txt").write_text("hi")
+            (root / ".archive" / "Deep" / "old.jpg").write_bytes(b"\xff\xd8\xff\xd9")
 
             idx = RootTreeIndex(root, FinderTagCache(root), frozenset())
             snap, still_building = idx.get_snapshot()
@@ -137,11 +139,26 @@ class LabelStoreUnitTests(unittest.TestCase):
             self.assertTrue(by_path["/WithMedia"].has_media)
             self.assertTrue(by_path["/WithMedia/Sub"].has_media)
             self.assertFalse(by_path["/EmptyDir"].has_media)
+            # Dot-subtrees are deferred until include_dots=True
+            self.assertNotIn("/.archive/Deep/old.jpg", by_path)
             # Deferred stat: none of the entries were stat()'d during scan
             self.assertFalse(by_path["/WithMedia/Sub/pic.jpg"].stat_loaded)
             self.assertTrue(by_path["/WithMedia/Sub/pic.jpg"].ensure_stat())
             self.assertTrue(by_path["/WithMedia/Sub/pic.jpg"].stat_loaded)
             self.assertEqual(by_path["/WithMedia/Sub/pic.jpg"].size, 4)
+
+            # Requesting include_dots=True lazily scans dot-subtrees
+            snap_dots, _ = idx.get_snapshot(include_dots=True)
+            by_path_dots = {e.path: e for e in snap_dots}
+            self.assertIn("/.archive/Deep/old.jpg", by_path_dots)
+            self.assertTrue(by_path_dots["/.archive"].has_media)
+
+            # ast_needs_finder_tags only triggers for explicit tag/label queries
+            self.assertFalse(ast_needs_finder_tags(parse_search_query("beach ext:jpg")))
+            self.assertFalse(ast_needs_finder_tags(parse_search_query("type:video is:hidden")))
+            self.assertTrue(ast_needs_finder_tags(parse_search_query("tag:red")))
+            self.assertTrue(ast_needs_finder_tags(parse_search_query("label:trip")))
+            self.assertTrue(ast_needs_finder_tags(parse_search_query("is:tagged")))
 
 
 class LabelsHTTPTests(unittest.TestCase):

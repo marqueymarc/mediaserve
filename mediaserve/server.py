@@ -1157,7 +1157,12 @@ class MediaServeHandler(BaseHTTPRequestHandler):
             self._send_bytes(403, "text/plain; charset=utf-8", b"Admin UI is localhost-only.\n", head_only=head_only)
             return
         if raw_path in ("/_admin", "/_admin/"):
-            body = render_admin_html(str(self.server.config_path), bool(cache_mod.FFMPEG_BIN), app_prefix=app_prefix).encode("utf-8")
+            body = render_admin_html(
+                str(self.server.config_path),
+                bool(cache_mod.FFMPEG_BIN),
+                app_prefix=app_prefix,
+                accent_color=self.server.config.accent_color,
+            ).encode("utf-8")
             self._send_bytes(200, "text/html; charset=utf-8", body, head_only=head_only)
             return
         if raw_path == "/_admin/api/roots":
@@ -1181,6 +1186,8 @@ class MediaServeHandler(BaseHTTPRequestHandler):
                     "show_dock_icon": self.server.config.show_dock_icon,
                     "hide_empty_media_dirs": self.server.config.hide_empty_media_dirs,
                     "allow_remote_admin": self.server.config.allow_remote_admin,
+                    "auto_lock_on_background": self.server.config.auto_lock_on_background,
+                    "accent_color": self.server.config.accent_color,
                     "ffmpeg_available": bool(cache_mod.FFMPEG_BIN),
                     "ffmpeg_install_hint": FFMPEG_INSTALL_HINT,
                 },
@@ -1361,6 +1368,12 @@ class MediaServeHandler(BaseHTTPRequestHandler):
                 cfg.hide_empty_media_dirs = bool(data["hide_empty_media_dirs"])
             if "allow_remote_admin" in data:
                 cfg.allow_remote_admin = bool(data["allow_remote_admin"])
+            if "auto_lock_on_background" in data:
+                cfg.auto_lock_on_background = bool(data["auto_lock_on_background"])
+            if "accent_color" in data:
+                ac = str(data["accent_color"] or "brick").strip().lower()
+                if ac in ("brick", "ocean", "sage", "amber", "indigo", "slate"):
+                    cfg.accent_color = ac
             self.server.save_and_reload(cfg)
             self._send_json(
                 200,
@@ -1369,6 +1382,8 @@ class MediaServeHandler(BaseHTTPRequestHandler):
                     "show_dock_icon": cfg.show_dock_icon,
                     "hide_empty_media_dirs": cfg.hide_empty_media_dirs,
                     "allow_remote_admin": cfg.allow_remote_admin,
+                    "auto_lock_on_background": cfg.auto_lock_on_background,
+                    "accent_color": cfg.accent_color,
                 },
             )
             return
@@ -1418,7 +1433,7 @@ class MediaServeHandler(BaseHTTPRequestHandler):
         admin_link = '<button id="theme-btn" class="btn" type="button" title="Toggle light / dark theme">◐ Theme</button>' + (f' <a class="btn" href="{html.escape(ap)}/_admin">⚙ Admin</a>' if can_admin else '')
         empty_msg = f'<p class="sub">No roots configured yet. Open <a href="{html.escape(ap)}/_admin">Admin</a> or run <code>mediaserve add</code>.</p>' if not cards else ""
         page = f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-accent="{html.escape(self.server.config.accent_color)}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -1434,9 +1449,12 @@ class MediaServeHandler(BaseHTTPRequestHandler):
 :root[data-theme="light"]{{color-scheme:light;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--ok:#2f6f4e}}
 :root[data-theme="dark"]{{color-scheme:dark;--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--ok:#5fb989}}
 *{{box-sizing:border-box}}
-html,body{{overflow-x:clip;max-width:100%}}
+html,body{{overflow-x:clip;overscroll-behavior-x:none;touch-action:pan-y;max-width:100%}}
+.ptr-ind{{position:fixed;top:max(.55rem,calc(env(safe-area-inset-top) + .35rem));left:50%;transform:translate(-50%,-160%);z-index:240;pointer-events:none;background:var(--field);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:.32rem .85rem;font-size:.8rem;font-weight:600;box-shadow:0 6px 18px rgba(0,0,0,.22);opacity:0;transition:transform .18s ease,opacity .18s ease,background .12s ease,color .12s ease,border-color .12s ease}}
+.ptr-ind.pulling{{transition:none;opacity:1}}
+.ptr-ind.ready{{background:var(--accent);border-color:var(--accent);color:#fff}}
 body{{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}}
-main{{max-width:46rem;margin:0 auto;padding:2rem 1.25rem}}
+main{{max-width:46rem;margin:0 auto;padding:max(2rem,calc(env(safe-area-inset-top) + .85rem)) max(1.25rem,env(safe-area-inset-right)) max(2rem,env(safe-area-inset-bottom)) max(1.25rem,env(safe-area-inset-left))}}
 header{{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid var(--line);padding-bottom:.75rem;margin-bottom:1.25rem}}
 h1{{margin:0;font-size:1.5rem}}
 .ver{{font-size:.82rem;color:var(--muted);font-weight:400;margin-left:.4rem}}
@@ -1874,11 +1892,38 @@ if (_isStandalonePwa) {{
 
         snapshot, still_building = rt.tree_index.get_snapshot(include_dots=show_hidden)
         if still_building and not snapshot:
-            self._send_json(200, {"results": [], "truncated": False, "indexing": True}, head_only=head_only)
+            self._send_json(200, {"results": [], "truncated": False, "has_more": False, "indexing": True}, head_only=head_only)
             return
-        max_results = 2000
+        try:
+            offset = max(0, int(qs.get("offset", ["0"])[0] or "0"))
+        except ValueError:
+            offset = 0
+        try:
+            limit = max(1, min(2000, int(qs.get("limit", ["2000"])[0] or "2000")))
+        except ValueError:
+            limit = 2000
+        reverse = order == "desc"
+        is_name_sort = sort_by not in ("size", "mtime", "ctime")
+        tree_mode = want_dirs
+        collapsed_prefixes = (
+            tuple(c.strip("/") + "/" for c in qs.get("collapsed", []) if c.strip("/"))
+            if tree_mode
+            else ()
+        )
         matched: list[tuple[Any, str, bool, list[str], list[str]]] = []
-        truncated = False
+        has_more = False
+        slice_start = 0
+        # Snapshot is pre-sorted in alphabetical preorder.
+        # - When folders are included (tree_mode): descend folders in alphabetical preorder,
+        #   and sort each folder's contiguous run of direct files by name/size/mtime (like `ls -lR --sort`).
+        #   For offset > 0, only buffer the single directory file-run that straddles `offset` so
+        #   page boundaries stay 100% exact without stat()ing skipped directories.
+        # - When folders are NOT included: sort all matching files as a single flat batch mixing directories.
+        seen_count = 0
+        tree_name_desc = tree_mode and is_name_sort and reverse
+        need_local_sort = tree_mode and (not is_name_sort)
+        pending_run: list[tuple[Any, str, bool, list[str], list[str]]] = []
+        pending_parent: str | None = None
         for te in snapshot:
             if base_prefix:
                 if not te.rel_clean.startswith(base_prefix):
@@ -1886,10 +1931,12 @@ if (_isStandalonePwa) {{
                 rel_from_base = te.rel_clean[base_prefix_len:]
             else:
                 rel_from_base = te.rel_clean
+            if collapsed_prefixes and rel_from_base.startswith(collapsed_prefixes):
+                continue
             if not show_hidden and te.is_dot:
                 continue
             if hide_empty_dirs:
-                if te.is_dir and not te.has_media:
+                if te.is_dir and not (te.has_media or (show_hidden and te.has_dot_media)):
                     continue
                 if te.kind == "file":
                     continue
@@ -1927,33 +1974,139 @@ if (_isStandalonePwa) {{
                 }
                 if not matches_search_ast(q_ast, probe_item, eff_lbl_set, label_index, unlocked):
                     continue
-            matched.append((te, rel_from_base, item_hidden, direct_lbls, inherited_lbls))
-            if sort_by == "name" and len(matched) > max_results * 2:
-                # Keep plenty of headroom before final preorder sort, or collect all for accurate sort
-                pass
+            item_tup = (te, rel_from_base, item_hidden, direct_lbls, inherited_lbls)
+            if tree_mode and not tree_name_desc:
+                if seen_count < offset:
+                    if need_local_sort and not te.is_dir:
+                        cur_p = rel_from_base.rsplit("/", 1)[0] if "/" in rel_from_base else ""
+                        if cur_p != pending_parent:
+                            pending_run = [item_tup]
+                            pending_parent = cur_p
+                        else:
+                            pending_run.append(item_tup)
+                    else:
+                        pending_run = []
+                        pending_parent = None
+                    seen_count += 1
+                    continue
+                if seen_count == offset and pending_run:
+                    # Only include pending_run if the item at `offset` continues the same directory's file run
+                    cur_p = rel_from_base.rsplit("/", 1)[0] if "/" in rel_from_base else ""
+                    if not te.is_dir and cur_p == pending_parent:
+                        slice_start = len(pending_run)
+                        matched.extend(pending_run)
+                    pending_run = []
+                    pending_parent = None
+                if len(matched) - slice_start >= limit:
+                    if not need_local_sort:
+                        has_more = True
+                        break
+                    prev_m = matched[-1]
+                    prev_parent = prev_m[1].rsplit("/", 1)[0] if "/" in prev_m[1] else ""
+                    cur_parent = rel_from_base.rsplit("/", 1)[0] if "/" in rel_from_base else ""
+                    if te.is_dir or prev_m[0].is_dir or cur_parent != prev_parent or (len(matched) - slice_start) >= limit + 500:
+                        has_more = True
+                        break
+                matched.append(item_tup)
+                seen_count += 1
+            else:
+                matched.append(item_tup)
 
-        def _preorder_key_m(m: tuple[Any, str, bool, list[str], list[str]]) -> list[tuple[int, str]]:
-            te_m, rel_b = m[0], m[1]
-            parts = rel_b.lower().split("/")
-            if te_m.is_dir:
-                return [(1, p) for p in parts]
-            return [(1, p) for p in parts[:-1]] + [(0, parts[-1])]
+        sorting = False
+        sort_done = 0
+        sort_total = 0
+        if tree_mode:
+            if tree_name_desc:
+                # Keep every parent folder above its children while sorting sibling folders & files Z->A.
+                class _DescStr:
+                    __slots__ = ("s",)
+                    def __init__(self, s: str) -> None:
+                        self.s = s
+                    def __lt__(self, other: "_DescStr") -> bool:
+                        return self.s > other.s
+                    def __eq__(self, other: object) -> bool:
+                        return isinstance(other, _DescStr) and self.s == other.s
 
-        reverse = order == "desc"
-        if sort_by == "size":
-            for m in matched:
-                m[0].ensure_stat()
-            matched.sort(key=lambda m: (not m[0].is_dir, m[0].size, m[1].lower()), reverse=reverse)
-        elif sort_by == "mtime":
-            for m in matched:
-                m[0].ensure_stat()
-            matched.sort(key=lambda m: (not m[0].is_dir, m[0].mtime_ts, m[1].lower()), reverse=reverse)
+                def _preorder_desc_key(m: tuple[Any, str, bool, list[str], list[str]]) -> list[tuple[int, _DescStr]]:
+                    te_m, rel_b = m[0], m[1]
+                    parts = rel_b.lower().split("/")
+                    if te_m.is_dir:
+                        return [(1, _DescStr(p)) for p in parts]
+                    return [(1, _DescStr(p)) for p in parts[:-1]] + [(0, _DescStr(parts[-1]))]
+
+                matched.sort(key=_preorder_desc_key)
+                has_more = (offset + limit) < len(matched)
+                matched = matched[offset : offset + limit]
+            else:
+                # Folders stay in alphabetical preorder; sort each contiguous run of direct files in-place.
+                if need_local_sort:
+                    i = 0
+                    n_m = len(matched)
+                    while i < n_m:
+                        if matched[i][0].is_dir:
+                            i += 1
+                            continue
+                        parent_i = matched[i][1].rsplit("/", 1)[0] if "/" in matched[i][1] else ""
+                        j = i + 1
+                        while j < n_m and not matched[j][0].is_dir:
+                            parent_j = matched[j][1].rsplit("/", 1)[0] if "/" in matched[j][1] else ""
+                            if parent_j != parent_i:
+                                break
+                            j += 1
+                        if j - i > 1:
+                            chunk = matched[i:j]
+                            if sort_by == "size":
+                                for m in chunk:
+                                    m[0].ensure_stat()
+                                chunk.sort(key=lambda m: (m[0].size, m[0].name.lower()), reverse=reverse)
+                            elif sort_by == "mtime":
+                                for m in chunk:
+                                    m[0].ensure_stat()
+                                chunk.sort(key=lambda m: (m[0].mtime_ts, m[0].name.lower()), reverse=reverse)
+                            elif sort_by == "ctime":
+                                for m in chunk:
+                                    m[0].ensure_stat()
+                                chunk.sort(key=lambda m: (m[0].ctime_ts, m[0].name.lower()), reverse=reverse)
+                            else:
+                                chunk.sort(key=lambda m: m[0].name.lower(), reverse=reverse)
+                            matched[i:j] = chunk
+                        i = j
+                if len(matched) - slice_start > limit:
+                    has_more = True
+                matched = matched[slice_start : slice_start + limit]
         else:
-            matched.sort(key=_preorder_key_m, reverse=reverse)
+            # Flat batch mode (no folders): sort all matching files across directories together.
+            if sort_by in ("size", "mtime", "ctime"):
+                sort_total = len(matched)
+                if sort_total <= limit:
+                    for m in matched:
+                        m[0].ensure_stat()
+                    sort_done = sort_total
+                else:
+                    sort_done, sort_total, sorting = rt.tree_index.warm_stats_async([m[0] for m in matched])
+                    if sorting and sort_done < 300:
+                        seeded = 0
+                        for m in matched:
+                            if not m[0].stat_loaded:
+                                m[0].ensure_stat()
+                                seeded += 1
+                                if seeded >= 300:
+                                    break
+                        sort_done += seeded
+                if sort_by == "size":
+                    matched.sort(key=lambda m: (m[0].size, m[0].name.lower(), m[1].lower()), reverse=reverse)
+                elif sort_by == "ctime":
+                    matched.sort(key=lambda m: (m[0].ctime_ts, m[0].name.lower(), m[1].lower()), reverse=reverse)
+                else:
+                    matched.sort(key=lambda m: (m[0].mtime_ts, m[0].name.lower(), m[1].lower()), reverse=reverse)
+                if sorting:
+                    matched.sort(key=lambda m: 0 if m[0].stat_loaded else 1)
+            else:
+                matched.sort(key=lambda m: (m[0].name.lower(), m[1].lower()), reverse=reverse)
+            has_more = (offset + limit) < len(matched)
+            matched = matched[offset : offset + limit]
 
-        if len(matched) > max_results:
-            truncated = True
-            matched = matched[:max_results]
+        truncated = has_more
 
         results = []
         for te, rel_from_base, item_hidden, direct_lbls, inherited_lbls in matched:
@@ -1967,6 +2120,7 @@ if (_isStandalonePwa) {{
                 "kind": te.kind,
                 "size": te.size,
                 "mtime_ts": te.mtime_ts,
+                "ctime_ts": te.ctime_ts,
                 "mtime": te.mtime_str,
                 "mtime_ns": te.mtime_ns,
                 "has_thumb": rt.config.thumbs_enabled and (not te.is_dir) and (te.ext in ALL_THUMB_EXTS),
@@ -1978,7 +2132,18 @@ if (_isStandalonePwa) {{
                 "fs_inherited_tags": te.fs_inherited_tags,
                 "icon": icon_for(te.name, te.is_dir),
             })
-        self._send_json(200, {"results": results, "truncated": truncated}, head_only=head_only)
+        payload: dict[str, Any] = {
+            "results": results,
+            "truncated": truncated,
+            "has_more": has_more,
+            "offset": offset,
+            "next_offset": offset + len(results),
+        }
+        if sorting:
+            payload["sorting"] = True
+            payload["sort_done"] = sort_done
+            payload["sort_total"] = sort_total
+        self._send_json(200, payload, head_only=head_only)
 
     def _handle_list_json(self, rt: RootRuntime, qs: dict[str, list[str]], head_only: bool) -> None:
         rel_dir = qs.get("dir", ["/"])[0]
@@ -2098,6 +2263,7 @@ if (_isStandalonePwa) {{
                         "is_dir": is_dir,
                         "size": 0 if is_dir else st_f.st_size,
                         "mtime": st_f.st_mtime,
+                        "ctime": float(getattr(st_f, "st_birthtime", st_f.st_ctime)),
                         "mtime_ns": st_f.st_mtime_ns,
                         "is_hidden": item_hidden,
                     })
@@ -2112,6 +2278,8 @@ if (_isStandalonePwa) {{
             entries.sort(key=lambda e: (not e["is_dir"], e["size"], e["name"].lower()), reverse=reverse)
         elif sort_by == "mtime":
             entries.sort(key=lambda e: (not e["is_dir"], e["mtime"], e["name"].lower()), reverse=reverse)
+        elif sort_by == "ctime":
+            entries.sort(key=lambda e: (not e["is_dir"], e["ctime"], e["name"].lower()), reverse=reverse)
         else:
             entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()), reverse=reverse)
 
@@ -2148,6 +2316,7 @@ if (_isStandalonePwa) {{
                 "kind": kind,
                 "size": e["size"],
                 "mtime_ts": e["mtime"],
+                "ctime_ts": e["ctime"],
                 "mtime": datetime.fromtimestamp(e["mtime"]).strftime("%Y-%m-%d %H:%M"),
                 "mtime_ns": e["mtime_ns"],
                 "has_thumb": rt.config.thumbs_enabled and (not is_dir) and (ext in ALL_THUMB_EXTS),
@@ -2174,33 +2343,36 @@ if (_isStandalonePwa) {{
         hidden_toggle_href = "?all=0" if show_hidden else "?all=1"
         hidden_toggle_label = "Hide dotfiles" if show_hidden else "Show dotfiles"
         can_unmount = rt.mount.status().get("can_unmount", False)
-        unmount_html = '<button id="unmount-btn" class="btn danger" type="button">Unmount</button>' if can_unmount else ""
+        unmount_html = '<button id="unmount-btn" class="btn danger mob-extra" type="button">Unmount</button>' if can_unmount else ""
         can_admin = self._can_access_admin()
-        can_hide_items = unlocked or can_admin
+        can_hide_items = bool(has_passcode and (unlocked or can_admin))
         ap = app_prefix.rstrip("/")
+        _svg_lock = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
+        _svg_unlock = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>'
+        _svg_gear = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'
         lock_html = (
-            ('<button id="lock-btn" class="btn" type="button" aria-pressed="true" title="Lock hidden items (Shift+L)">🔓 Lock</button>' if unlocked
-             else '<button id="unlock-btn" class="btn" type="button" title="Unlock hidden items (Shift+L)">🔒</button>')
+            (f'<button id="lock-btn" class="btn mob-extra" type="button" aria-pressed="true" title="Lock hidden items (Shift+L)">{_svg_unlock} Lock Private</button>' if unlocked
+             else f'<button id="unlock-btn" class="btn mob-extra" type="button" title="Unlock hidden items (Shift+L)">{_svg_lock} Private</button>')
             if has_passcode
             else (
-                f'<button id="init-pw-btn" class="btn" type="button" title="Set a passcode to unlock &amp; view hidden items">🔒 Hidden ({len(hidden_paths)})</button>'
+                f'<button id="init-pw-btn" class="btn mob-extra" type="button" title="Set a passcode to unlock &amp; view hidden items">{_svg_lock} Hidden ({len(hidden_paths)})</button>'
                 if (can_admin and hidden_paths)
                 else ""
             )
         )
         open_lock_html = (
-            '<button id="open-lock-btn" class="btn" type="button" title="Lock this root (require password to reopen)">🔒 Lock Root</button>'
+            f'<button id="open-lock-btn" class="btn" type="button" title="Lock this root (require password to reopen)" aria-label="Lock Root">{_svg_lock}<span class="lock-btn-txt"> Lock Root</span></button>'
             if rt.config.access_passcode_hash
             else ""
         )
         local_nav_html = (
-            f'<a class="btn" href="{html.escape(ap)}/_admin" title="MediaServe Admin, Roots &amp; Settings">⚙ Admin</a>'
+            f'<a id="admin-nav-link" class="btn mob-extra" href="{html.escape(ap)}/_admin" title="MediaServe Admin, Roots &amp; Settings">{_svg_gear} Admin</a>'
             if can_admin
             else ""
         )
         hidden_only_btn_html = (
-            '<button id="hidden-only-btn" class="btn" type="button" aria-pressed="false" '
-            'title="Show only private/hidden items (or type is:hidden)">🔒 Private</button>'
+            f'<button id="hidden-only-btn" class="btn mob-extra" type="button" aria-pressed="false" '
+            f'title="Show only private/hidden items (or type is:hidden)">{_svg_lock} Private Only</button>'
             if unlocked
             else ""
         )
@@ -2208,7 +2380,7 @@ if (_isStandalonePwa) {{
         ls_prefix = f"ms.{rt.config.slug}."
 
         page = f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-accent="{html.escape(self.server.config.accent_color)}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -2219,19 +2391,39 @@ if (_isStandalonePwa) {{
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
-:root{{color-scheme:light dark;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--hover:#f2ece0}}
-@media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--hover:#2a241e}}}}
-:root[data-theme="light"]{{color-scheme:light;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--hover:#f2ece0}}
-:root[data-theme="dark"]{{color-scheme:dark;--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--hover:#2a241e}}
+:root{{color-scheme:light dark;--paper:#f8f6f2;--ink:#1c1916;--muted:#6e655c;--accent:#a64d36;--line:rgba(28,25,22,.11);--border:rgba(28,25,22,.18);--field:#ffffff;--hover:#f1ede6;--glass:rgba(248,246,242,.82);--specular:rgba(255,255,255,.72);--card-shadow:0 2px 10px rgba(28,25,22,.06)}}
+@media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#131110;--ink:#f4efe9;--muted:#9e958b;--accent:#d4836a;--line:rgba(255,255,255,.12);--border:rgba(255,255,255,.17);--field:#1e1b19;--hover:#272320;--glass:rgba(22,20,18,.80);--specular:rgba(255,255,255,.11);--card-shadow:0 4px 16px rgba(0,0,0,.32)}}}}
+:root[data-theme="light"]{{color-scheme:light;--paper:#f8f6f2;--ink:#1c1916;--muted:#6e655c;--accent:#a64d36;--line:rgba(28,25,22,.11);--border:rgba(28,25,22,.18);--field:#ffffff;--hover:#f1ede6;--glass:rgba(248,246,242,.82);--specular:rgba(255,255,255,.72);--card-shadow:0 2px 10px rgba(28,25,22,.06)}}
+:root[data-theme="dark"]{{color-scheme:dark;--paper:#131110;--ink:#f4efe9;--muted:#9e958b;--accent:#d4836a;--line:rgba(255,255,255,.12);--border:rgba(255,255,255,.17);--field:#1e1b19;--hover:#272320;--glass:rgba(22,20,18,.80);--specular:rgba(255,255,255,.11);--card-shadow:0 4px 16px rgba(0,0,0,.32)}}
+:root[data-accent="ocean"]{{--accent:#256385}}
+:root[data-accent="sage"]{{--accent:#3d6b52}}
+:root[data-accent="amber"]{{--accent:#9a6522}}
+:root[data-accent="indigo"]{{--accent:#4c4f99}}
+:root[data-accent="slate"]{{--accent:#4a5568}}
+@media(prefers-color-scheme:dark){{:root:not([data-theme="light"])[data-accent="ocean"]{{--accent:#6aaad0}}:root:not([data-theme="light"])[data-accent="sage"]{{--accent:#7db896}}:root:not([data-theme="light"])[data-accent="amber"]{{--accent:#d9a45b}}:root:not([data-theme="light"])[data-accent="indigo"]{{--accent:#8e93e0}}:root:not([data-theme="light"])[data-accent="slate"]{{--accent:#94a3b8}}}}
+:root[data-theme="dark"][data-accent="ocean"]{{--accent:#6aaad0}}
+:root[data-theme="dark"][data-accent="sage"]{{--accent:#7db896}}
+:root[data-theme="dark"][data-accent="amber"]{{--accent:#d9a45b}}
+:root[data-theme="dark"][data-accent="indigo"]{{--accent:#8e93e0}}
+:root[data-theme="dark"][data-accent="slate"]{{--accent:#94a3b8}}
 *{{box-sizing:border-box}}
-html,body{{overflow-x:clip;max-width:100%}}
-body{{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}}
-main{{max-width:68rem;margin:0 auto;padding:.75rem 1.25rem 3rem;transition:max-width .18s ease}}
+html,body{{overflow-x:clip;overscroll-behavior-x:none;touch-action:pan-y;max-width:100%}}
+.btn-svg{{width:1.05rem;height:1.05rem;display:inline-block;vertical-align:-.15em;flex:none}}
+.btn.icon-toggle{{padding:.34rem .55rem;min-width:2.35rem;justify-content:center}}
+.lbl-btn-cnt{{font-size:.76rem;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}}
+.fld-svg{{width:1.48rem;height:1.22rem;display:inline-block;vertical-align:middle;color:var(--accent);filter:drop-shadow(0 1px 2px rgba(0,0,0,.18))}}
+.cthumb.is-icon .fld-svg{{width:3.3rem;height:2.72rem}}
+.ptr-ind{{position:fixed;top:max(.55rem,calc(env(safe-area-inset-top) + .35rem));left:50%;transform:translate(-50%,-160%);z-index:240;pointer-events:none;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:.32rem .85rem;font-size:.8rem;font-weight:600;box-shadow:inset 0 1px 0 var(--specular),0 6px 18px rgba(0,0,0,.22);opacity:0;transition:transform .18s ease,opacity .18s ease,background .12s ease,color .12s ease,border-color .12s ease}}
+.ptr-ind.pulling{{transition:none;opacity:1}}
+.ptr-ind.ready{{background:var(--accent);border-color:var(--accent);color:#fff}}
+body{{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-font-smoothing:antialiased}}
+main{{max-width:68rem;margin:0 auto;padding:max(.75rem,env(safe-area-inset-top)) max(1.25rem,env(safe-area-inset-right)) max(3rem,env(safe-area-inset-bottom)) max(1.25rem,env(safe-area-inset-left));transition:max-width .18s ease}}
 main.grid-wide{{max-width:min(96vw,112rem)}}
-.top-chrome{{position:sticky;top:0;z-index:50;background:var(--paper);padding:.5rem 0 .45rem;margin:-.5rem 0 .5rem;transition:transform .22s ease,box-shadow .22s ease}}
-.top-chrome.stuck{{box-shadow:0 4px 14px rgba(0,0,0,.09)}}
+main.grid-wide .top-chrome{{max-width:65.5rem;margin-left:auto;margin-right:auto}}
+.top-chrome{{position:sticky;top:0;z-index:50;background:var(--glass);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);border-bottom:1px solid var(--line);padding:max(.5rem,calc(env(safe-area-inset-top) + .35rem)) 0 .48rem;margin:calc(max(.75rem,env(safe-area-inset-top)) * -1) 0 .55rem;transition:transform .22s ease,box-shadow .22s ease}}
+.top-chrome.stuck{{box-shadow:0 6px 20px rgba(0,0,0,.10)}}
 .top-chrome.nav-hidden{{transform:translateY(calc(-100% - 4px));pointer-events:none}}
-header{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.6rem;border-bottom:2px solid var(--line);padding-bottom:.6rem;margin-bottom:.55rem}}
+header{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.6rem;border-bottom:1px solid var(--line);padding-bottom:.55rem;margin-bottom:.5rem}}
 .crumbs{{font-size:1.05rem;font-weight:600;word-break:break-word}}
 .crumbs a{{color:var(--ink);text-decoration:none}}
 .crumbs a:hover{{color:var(--accent);text-decoration:underline}}
@@ -2244,48 +2436,87 @@ input[type="search"]{{font:inherit;color:var(--ink);background:var(--field);bord
 .filter-clear{{position:absolute;right:.26rem;top:50%;transform:translateY(-50%);width:1.55rem;height:1.55rem;border:0;border-radius:999px;background:transparent;color:var(--muted);font:600 .88rem/1 system-ui,sans-serif;display:grid;place-items:center;cursor:pointer;padding:0}}
 .filter-clear:hover,.filter-clear:active{{color:var(--accent);background:var(--hover)}}
 .filter-clear[hidden]{{display:none}}
-.btn{{font:inherit;font-size:.86rem;color:var(--ink);background:var(--field);border:1px solid var(--border);border-radius:4px;padding:.32rem .68rem;text-decoration:none;cursor:pointer}}
+.btn{{display:inline-flex;align-items:center;justify-content:center;gap:.32rem;white-space:nowrap;font:inherit;font-size:.86rem;color:var(--ink);background:var(--field);border:1px solid var(--border);border-radius:6px;padding:.32rem .68rem;text-decoration:none;cursor:pointer}}
+.btn[hidden]{{display:none !important}}
 .btn:hover{{border-color:var(--accent);color:var(--accent)}}
 .btn[aria-pressed="true"]{{background:var(--accent);border-color:var(--accent);color:#fff}}
 .btn.danger{{color:var(--accent)}}
 .subbar{{display:flex;justify-content:space-between;align-items:center;gap:.65rem;flex-wrap:wrap;margin-bottom:0}}
 .subbar-left{{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}}
+.sort-bar{{display:flex;align-items:center;gap:.3rem;margin-top:.22rem}}
+.sort-bar button{{font:inherit;font-size:.78rem;font-weight:500;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:8px;padding:.18rem .55rem;cursor:pointer;white-space:nowrap}}
+.sort-bar button:hover{{color:var(--ink);background:var(--hover)}}
+.sort-bar button[aria-pressed="true"]{{color:var(--accent);background:var(--hover);border-color:var(--line);font-weight:600}}
 .thumb-ctrl{{display:inline-flex;align-items:center;gap:.35rem;background:var(--field);border:1px solid var(--border);border-radius:4px;padding:.18rem .45rem;font-size:.82rem;color:var(--muted)}}
 .thumb-ctrl[hidden]{{display:none}}
 .thumb-ctrl button{{border:0;background:transparent;color:var(--ink);font:inherit;font-size:.95rem;line-height:1;padding:.15rem .35rem;border-radius:3px;cursor:pointer}}
 .thumb-ctrl button:hover:not(:disabled){{background:var(--hover);color:var(--accent)}}
 .thumb-ctrl button:disabled{{opacity:.35;cursor:default}}
-.thumb-ctrl input[type="range"]{{width:6.5rem;accent-color:var(--accent);cursor:pointer;margin:0}}
+.thumb-ctrl input[type="range"]{{width:6.5rem;accent-color:var(--accent);cursor:pointer;margin:0;touch-action:pan-x}}
 .thumb-ctrl .thumb-sz-val{{font-variant-numeric:tabular-nums;min-width:2.8rem;text-align:right;font-size:.78rem}}
 @media(pointer:coarse){{.thumb-ctrl button{{min-width:2rem;min-height:2rem}}.thumb-ctrl input[type="range"]{{width:7.5rem;height:1.8rem}}}}
 .meta{{font-size:.84rem;color:var(--muted);display:flex;gap:.65rem;align-items:center;flex-wrap:wrap}}
-table{{--list-thumb:48px;width:100%;border-collapse:collapse;background:var(--field);border:1px solid var(--line);border-radius:6px;overflow:hidden}}
-th,td{{padding:.42rem .75rem;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}}
-th{{font-size:.8rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--paper)}}
+table{{--list-thumb:48px;width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0 3px;background:transparent;border:0;overflow:visible}}
+th,td{{padding:.42rem .75rem;text-align:left;vertical-align:middle}}
+th{{font-size:.8rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:transparent;border-bottom:1px solid var(--line)}}
+tbody td{{background:var(--field);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}}
+tbody td:first-child{{border-left:1px solid var(--line);border-radius:10px 0 0 10px}}
+tbody td:last-child{{border-right:1px solid var(--line);border-radius:0 10px 10px 0}}
+tbody tr:hover td{{background:var(--hover)}}
+tbody tr.selected td{{background:var(--hover);border-top-color:var(--accent);border-bottom-color:var(--accent)}}
+tbody tr.selected td:first-child{{border-left-color:var(--accent)}}
+tbody tr.selected td:last-child{{border-right-color:var(--accent)}}
 th button{{background:none;border:0;color:inherit;font:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer;padding:0}}
 th button:hover{{color:var(--accent)}}
-tbody tr[data-item-path]{{cursor:pointer}}
+tbody tr[data-item-path]{{cursor:pointer;position:relative;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}}
+tbody tr[data-item-path] a{{-webkit-user-drag:none}}
+tbody tr.swiping-right{{background:var(--hover);box-shadow:inset 4px 0 0 var(--accent);will-change:transform}}
+tbody tr.swiping-right.swiping-ready{{box-shadow:inset 6px 0 0 var(--accent)}}
+tbody tr.swiping-left{{background:var(--hover);box-shadow:inset -4px 0 0 var(--accent);will-change:transform}}
+tbody tr.swiping-left.swiping-ready{{box-shadow:inset -6px 0 0 var(--accent)}}
+@keyframes swipeFlash{{0%{{background:rgba(135,58,48,.28)}}100%{{background:var(--hover)}}}}
+tbody tr.swipe-flash{{animation:swipeFlash .65s ease-out}}
 tbody tr:hover{{background:var(--hover)}}
-tbody tr.selected{{background:var(--hover);outline:2px solid var(--accent);outline-offset:-2px}}
-tbody tr:last-child td{{border-bottom:0}}
-td.name .row-main{{display:inline-flex;align-items:center;gap:.55rem;word-break:break-word}}
-td.name .row-main.nested{{border-left:2px solid var(--line);padding-left:.5rem}}
-button.fold-btn{{background:none;border:0;color:var(--muted);cursor:pointer;font:inherit;font-size:1.25rem;line-height:1;min-width:2.2rem;min-height:2.2rem;padding:0;border-radius:5px;flex:none;display:inline-grid;place-items:center}}
+tbody tr.selected{{background:var(--hover);outline:0}}
+td.name{{overflow:hidden}}
+td.name .row-main{{display:flex;align-items:center;gap:.55rem;min-width:0;max-width:100%;--indent-step:1.1rem}}
+td.name .row-main.nested{{padding-left:calc(var(--depth,0) * var(--indent-step) + .5rem);background-image:repeating-linear-gradient(to right,var(--line) 0 2px,transparent 2px var(--indent-step));background-size:calc(var(--depth,0) * var(--indent-step)) 100%;background-repeat:no-repeat;background-position:left top}}
+td.name .name-col{{flex:1 1 0%;min-width:0;overflow:hidden}}
+td.name .name-head{{min-width:0;max-width:100%;overflow:hidden}}
+td.name .name-head > a.row-title{{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+button.fold-btn{{background:none;border:0;color:var(--muted);cursor:pointer;font:inherit;line-height:1;min-width:2.6rem;min-height:2.6rem;padding:0;border-radius:6px;flex:none;display:inline-grid;place-items:center}}
+button.fold-btn svg{{width:1.45rem;height:1.45rem;display:block;transition:transform .18s cubic-bezier(.22,.85,.32,1)}}
+button.fold-btn[aria-expanded="true"] svg{{transform:rotate(90deg)}}
 button.fold-btn:hover,button.fold-btn:active{{color:var(--accent);background:var(--hover)}}
-@media(pointer:coarse){{button.fold-btn{{min-width:2.75rem;min-height:2.75rem;font-size:1.5rem}}}}
+@media(pointer:coarse){{button.fold-btn{{min-width:3.1rem;min-height:3.1rem}}button.fold-btn svg{{width:1.75rem;height:1.75rem}}}}
+tr.skel-row td{{pointer-events:none;opacity:.75}}
+.skel-thumb{{flex:none;width:clamp(2rem,var(--list-thumb,48px),4.5rem);height:clamp(2rem,var(--list-thumb,48px),4.5rem);border-radius:5px;background:linear-gradient(110deg,var(--paper) 30%,var(--hover) 50%,var(--paper) 70%);background-size:200% 100%;animation:shimmer 1.1s ease-in-out infinite}}
+.skel-bars{{flex:1;min-width:0;display:flex;flex-direction:column;gap:.35rem}}
+.skel-bar{{height:.75rem;border-radius:4px;background:linear-gradient(110deg,var(--paper) 30%,var(--hover) 50%,var(--paper) 70%);background-size:200% 100%;animation:shimmer 1.1s ease-in-out infinite}}
 td.name a{{color:var(--ink);text-decoration:none}}
 td.name a:hover{{color:var(--accent);text-decoration:underline}}
-.ico{{flex:none;width:var(--list-thumb,48px);text-align:center;font-size:clamp(1.15rem,calc(var(--list-thumb,48px) * 0.45),3rem)}}
-.thumb-box{{flex:none;position:relative;width:var(--list-thumb,48px);height:var(--list-thumb,48px);border-radius:5px;background:var(--paper);border:1px solid var(--line);overflow:hidden;display:grid;place-items:center;font-size:clamp(1.1rem,calc(var(--list-thumb,48px) * 0.42),2.8rem)}}
+tbody tr[data-is-dir="1"] td{{padding-top:.22rem;padding-bottom:.22rem}}
+tbody tr[data-is-dir="1"] .ico{{width:1.65rem;font-size:1.2rem}}
+tbody tr[data-is-dir="1"] button.fold-btn{{min-width:1.95rem;min-height:1.95rem}}
+tbody tr[data-is-dir="1"] button.fold-btn svg{{width:1.15rem;height:1.15rem}}
+tbody tr[data-is-dir="1"] .act-grp button{{min-width:1.85rem;min-height:1.85rem;font-size:1rem}}
+tbody tr[data-is-dir="1"] .name-head{{display:flex;flex-wrap:wrap;align-items:baseline;gap:.08rem .45rem;min-width:0}}
+tbody tr[data-is-dir="1"] .name-head > a.row-title{{flex:1 1 8rem;min-width:0;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.28}}
+tbody tr[data-is-dir="1"] .name-head .rel-sub{{flex:0 1 auto;min-width:0;font-size:.74rem;opacity:.85}}
+.dir-chain-sep{{color:var(--muted);font-weight:400}}
+@media(pointer:coarse){{tbody tr[data-is-dir="1"] button.fold-btn{{min-width:2.55rem;min-height:2.55rem}}tbody tr[data-is-dir="1"] button.fold-btn svg{{width:1.45rem;height:1.45rem}}tbody tr[data-is-dir="1"] .act-grp button{{min-width:2.45rem;min-height:2.45rem;font-size:1.25rem}}}}
+.ico{{flex:none;width:clamp(2rem,calc(var(--list-thumb,48px) * 0.55),3.2rem);text-align:center;font-size:clamp(1.25rem,calc(var(--list-thumb,48px) * 0.42),2.4rem)}}
+.thumb-box{{flex:none;position:relative;width:var(--list-thumb,48px);height:var(--list-thumb,48px);border-radius:8px;background:var(--paper);border:1px solid var(--line);overflow:hidden;display:grid;place-items:center;font-size:clamp(1.1rem,calc(var(--list-thumb,48px) * 0.42),2.8rem)}}
+.thumb-box::after,.cthumb::after{{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;box-shadow:inset 0 1px 0 var(--specular);background:linear-gradient(180deg,rgba(255,255,255,.06) 0%,transparent 28%,rgba(0,0,0,.14) 100%)}}
 .thumb-box.loading,.cthumb.loading{{background:linear-gradient(110deg,var(--paper) 30%,var(--hover) 50%,var(--paper) 70%);background-size:200% 100%;animation:shimmer 1.3s ease-in-out infinite}}
 @keyframes shimmer{{0%{{background-position:200% 0}}100%{{background-position:-200% 0}}}}
 .thumb-box img,.cthumb img{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .2s ease}}
 .thumb-box img.loaded,.cthumb img.loaded{{opacity:1}}
 .thumb-box .fallback-ico,.cthumb .fallback-ico{{opacity:.55;pointer-events:none}}
 .thumb-box.done .fallback-ico,.cthumb.done .fallback-ico{{display:none}}
-.vid-badge{{position:absolute;right:4px;bottom:4px;z-index:2;width:1.25rem;height:1.25rem;border-radius:999px;background:rgba(18,16,14,.74);border:1px solid rgba(255,255,255,.35);color:#fff;font-size:.58rem;line-height:1;display:grid;place-items:center;padding-left:1px;pointer-events:none}}
+.vid-badge{{position:absolute;right:5px;bottom:5px;z-index:2;width:1.35rem;height:1.35rem;border-radius:999px;background:rgba(16,14,12,.68);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.32);color:#fff;font-size:.58rem;line-height:1;display:grid;place-items:center;padding-left:1px;pointer-events:none}}
 .cthumb .vid-badge{{right:6px;bottom:6px;width:1.65rem;height:1.65rem;font-size:.74rem;padding-left:2px}}
-.rel-sub{{display:block;font-size:.76rem;color:var(--muted)}}
+.rel-sub{{display:block;font-size:.76rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}}
 .rel-sub a{{color:var(--muted)}}
 .rel-sub a:hover{{color:var(--accent)}}
 td.size,th.size{{text-align:right;white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums;width:6.5rem}}
@@ -2307,9 +2538,32 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .vtoggle button{{border:0;background:transparent;color:var(--muted);font:inherit;font-size:.82rem;padding:.3rem .58rem;cursor:pointer}}
 .vtoggle button + button{{border-left:1px solid var(--border)}}
 .vtoggle button[aria-pressed="true"]{{background:var(--hover);color:var(--accent);font-weight:600}}
-.grid{{--thumb-min:170px;--thumb-gap:.85rem;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb-min),100%),1fr));gap:var(--thumb-gap)}}
-.grid[hidden],table[hidden]{{display:none}}
-.card{{display:flex;flex-direction:column;gap:.4rem;text-decoration:none;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:6px;padding:.45rem;overflow:hidden;content-visibility:auto;contain-intrinsic-size:auto calc(var(--thumb-min) * 0.75 + 2.8rem)}}
+.grid{{--thumb-min:170px;--thumb-gap:.55rem;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb-min),100%),1fr));gap:var(--thumb-gap)}}
+.grid[hidden],table[hidden],table#list-view[hidden]{{display:none !important}}
+.grid-dir-row{{grid-column:1 / -1;display:flex;align-items:center;gap:.35rem;padding:.34rem .62rem;background:var(--field);border:1px solid var(--line);border-radius:12px;cursor:pointer;position:relative;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}}
+.grid-dir-row a{{-webkit-user-drag:none;color:var(--ink);text-decoration:none}}
+.grid-dir-row a:hover{{color:var(--accent);text-decoration:underline}}
+.grid-dir-row:hover{{background:var(--hover)}}
+.grid-dir-row.selected{{background:var(--hover);border-color:var(--accent)}}
+.grid-dir-row.is-hidden{{opacity:.62}}
+.grid-dir-row .row-main{{flex:1 1 0%;min-width:0;display:flex;align-items:center;gap:.45rem;--indent-step:1.1rem}}
+.grid-dir-row .row-main.nested{{padding-left:calc(var(--depth,0) * var(--indent-step) + .5rem);background-image:repeating-linear-gradient(to right,var(--line) 0 2px,transparent 2px var(--indent-step));background-size:calc(var(--depth,0) * var(--indent-step)) 100%;background-repeat:no-repeat;background-position:left top}}
+.grid-dir-row .name-col{{flex:1 1 0%;min-width:0;overflow:hidden}}
+.grid-dir-row .name-head{{display:flex;flex-wrap:wrap;align-items:baseline;gap:.08rem .45rem;min-width:0}}
+.grid-dir-row .name-head > a.row-title{{flex:1 1 8rem;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.28;font-weight:500}}
+.grid-dir-row .name-head .rel-sub{{flex:0 1 auto;min-width:0;font-size:.74rem;opacity:.85}}
+.grid-dir-row .ico{{width:1.65rem;font-size:1.2rem}}
+.grid-dir-row button.fold-btn{{min-width:1.95rem;min-height:1.95rem}}
+.grid-dir-row button.fold-btn svg{{width:1.15rem;height:1.15rem}}
+.grid-dir-row .act-grp{{flex:0 0 auto;display:inline-flex;align-items:center;gap:.12rem}}
+.grid-dir-row .act-grp button{{min-width:1.85rem;min-height:1.85rem;font-size:1rem}}
+.grid-dir-row.swiping-right,a.card.swiping-right{{background:var(--hover);box-shadow:inset 4px 0 0 var(--accent);will-change:transform}}
+.grid-dir-row.swiping-left,a.card.swiping-left{{background:var(--hover);box-shadow:inset -4px 0 0 var(--accent);will-change:transform}}
+.grid-dir-row.swipe-flash,a.card.swipe-flash{{animation:swipeFlash .65s ease-out}}
+a.card{{user-select:none;-webkit-user-select:none;-webkit-user-drag:none}}
+a.card.selected{{border-color:var(--accent);background:var(--hover)}}
+@media(max-width:640px){{.grid-dir-row{{padding:.3rem .42rem}}.grid-dir-row .row-main.nested{{--indent-step:.42rem;padding-left:calc(min(var(--depth,0),4) * var(--indent-step) + .3rem);background-size:calc(min(var(--depth,0),4) * var(--indent-step)) 100%}}.grid-dir-row .act-grp button{{min-width:2.2rem;min-height:2.2rem}}.grid-dir-row .act-svg{{width:1.08rem;height:1.08rem}}}}
+.card{{display:flex;flex-direction:column;gap:.4rem;text-decoration:none;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:12px;padding:.45rem;overflow:hidden;content-visibility:auto;contain-intrinsic-size:auto calc(var(--thumb-min) * 0.75 + 2.8rem)}}
 .card:hover{{border-color:var(--accent)}}
 .cthumb{{position:relative;width:100%;aspect-ratio:4/3;border-radius:4px;overflow:hidden;background:var(--paper);display:grid;place-items:center;font-size:clamp(1.6rem,calc(var(--thumb-min) * 0.22),4.5rem)}}
 .cthumb.is-icon{{font-size:clamp(1.8rem,calc(var(--thumb-min) * 0.24),4.8rem)}}
@@ -2320,19 +2574,26 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb{{position:fixed;inset:0;z-index:200;height:100vh;height:100dvh;background:#0d0c0be8;color:#f5efe6;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;transition:background .22s ease}}
 .lb.chrome-hidden,.lb.slideshow-active{{background:#000}}
 .lb[hidden]{{display:none}}
-.lb-bar{{position:absolute;bottom:0;left:0;right:0;z-index:3;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.55rem .75rem;padding:.65rem max(1rem,env(safe-area-inset-right)) max(.65rem,env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));background:#161412e6;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-top:1px solid #ffffff1a;font-size:.9rem;transition:opacity .22s ease,transform .22s ease}}
+.lb-bar{{position:absolute;bottom:0;left:0;right:0;z-index:3;display:flex;flex-direction:column;gap:.36rem;padding:.3rem max(.85rem,env(safe-area-inset-right)) max(.65rem,env(safe-area-inset-bottom)) max(.85rem,env(safe-area-inset-left));background:rgba(19,17,16,.84);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border-top:1.5px solid rgba(255,255,255,.18);box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 -8px 28px rgba(0,0,0,.35);font-size:.88rem;transition:opacity .22s ease,transform .22s ease}}
+.lb-bar-handle{{width:100%;display:flex;justify-content:center;align-items:center;padding:.14rem 0 .2rem;margin:0;border:0;background:transparent;cursor:ns-resize;touch-action:none}}
+.lb-bar-handle .sheet-pill,.mob-tools-handle .sheet-pill{{display:block;width:2.6rem;height:.28rem;border-radius:999px;background:rgba(255,255,255,.32);transition:background .15s ease}}
+.mob-tools-handle{{display:none}}
+.mob-tools-handle .sheet-pill{{background:var(--border)}}
+.lb-bar-handle:hover .sheet-pill,.lb-bar-handle:active .sheet-pill{{background:var(--accent)}}
+.lb-meta-row{{display:flex;align-items:center;gap:.45rem;width:100%;min-width:0}}
 .lb.chrome-hidden .lb-bar{{opacity:0;transform:translateY(100%);pointer-events:none}}
 .lb.chrome-hidden .lb-nav,.lb.chrome-hidden .lb-close-top{{opacity:0;pointer-events:none}}
-.lb-close-top{{position:absolute;top:max(.75rem,env(safe-area-inset-top));right:max(.75rem,env(safe-area-inset-right));z-index:5;width:3.1rem;height:3.1rem;border-radius:999px;border:1px solid #ffffff38;background:#161412cc;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#fff;font:600 1.55rem/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;display:grid;place-items:center;cursor:pointer;transition:opacity .22s ease,background .15s ease}}
-.lb-close-top:hover,.lb-close-top:active{{background:#161412f2;border-color:#fff}}
-#lb-close{{min-width:2.85rem;min-height:2.55rem;font-size:1.3rem;font-weight:600;padding:.25rem .72rem}}
-@media(pointer:coarse){{.lb-close-top{{width:3.4rem;height:3.4rem;font-size:1.7rem}}#lb-close{{min-width:3.15rem;min-height:2.85rem;font-size:1.45rem}}}}
-.lb-title{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:8rem;flex:1;user-select:text;-webkit-user-select:text;cursor:text}}
-.lb-count{{color:#b8afa3;font-variant-numeric:tabular-nums;white-space:nowrap}}
-.lb-acts{{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}}
-.lb-acts a,.lb-acts button,.lb-acts select{{color:#f5efe6;background:#ffffff14;border:1px solid #ffffff2a;border-radius:4px;padding:.28rem .6rem;font:inherit;font-size:.84rem;text-decoration:none;cursor:pointer}}
-.lb-acts select{{padding:.28rem .42rem;background-color:#262320}}
-.lb-acts a:hover,.lb-acts button:hover,.lb-acts select:hover{{background:#ffffff26;border-color:#fff}}
+.lb-close-top{{position:absolute;top:max(.75rem,env(safe-area-inset-top));right:max(.75rem,env(safe-area-inset-right));z-index:5;width:3.1rem;height:3.1rem;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(22,20,18,.76);backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%);box-shadow:inset 0 1px 0 rgba(255,255,255,.14);color:#fff;font:600 1.55rem/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;display:grid;place-items:center;cursor:pointer;transition:opacity .22s ease,background .15s ease}}
+.lb-close-top:hover,.lb-close-top:active{{background:rgba(22,20,18,.94);border-color:var(--accent)}}
+#lb-close{{min-width:2.55rem;min-height:2.4rem;font-size:1.2rem;font-weight:600;padding:.24rem .55rem;margin-left:auto;flex:none}}
+@media(pointer:coarse){{.lb-close-top{{width:3.25rem;height:3.25rem;font-size:1.6rem}}#lb-close{{min-width:2.55rem;min-height:2.5rem;font-size:1.3rem}}#lb-zout,#lb-zoom,#lb-zin,#lb-fs{{display:none !important}}}}
+.lb-title{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto;font-weight:500;user-select:text;-webkit-user-select:text;cursor:text}}
+.lb-count{{color:#b8afa3;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none;font-size:.82rem}}
+.lb-acts{{display:flex;flex-wrap:nowrap;align-items:center;gap:.32rem;width:100%;overflow-x:auto;scrollbar-width:none}}
+.lb-acts::-webkit-scrollbar{{display:none}}
+.lb-acts a,.lb-acts button,.lb-acts select{{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:.25rem;color:#f4efe9;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.16);box-shadow:inset 0 1px 0 rgba(255,255,255,.08);border-radius:10px;padding:.34rem .54rem;font:inherit;font-size:.84rem;text-decoration:none;cursor:pointer}}
+.lb-acts select{{padding:.34rem .36rem;background-color:#221f1c}}
+.lb-acts a:hover,.lb-acts button:hover,.lb-acts select:hover{{background:rgba(255,255,255,.16);border-color:var(--accent)}}
 .lb-acts button[aria-pressed="true"]{{background:var(--accent);border-color:var(--accent);color:#fff}}
 .lb-pills{{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.25rem;max-width:100%}}
 .lb-pills:empty{{display:none}}
@@ -2356,7 +2617,7 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb-slide-grp[hidden]{{display:none}}
 .lb-slide-grp #lb-slide{{border-top-right-radius:0;border-bottom-right-radius:0}}
 .lb-slide-grp #lb-slide-sec{{border-top-left-radius:0;border-bottom-left-radius:0;border-left:0}}
-@media(pointer:coarse){{.lb-acts a,.lb-acts button,.lb-acts select{{min-height:2.35rem;padding:.38rem .72rem;font-size:.9rem}}.lb-acts select{{padding:.38rem .52rem}}}}
+@media(pointer:coarse){{.lb-acts a,.lb-acts button,.lb-acts select{{min-height:2.5rem;padding:.34rem .5rem;font-size:.86rem}}.lb-acts select{{padding:.34rem .36rem}}}}
 .lb-stage{{flex:1;min-height:0;width:100%;height:100%;position:relative;display:grid;place-items:center;overflow:hidden;touch-action:none;cursor:grab}}
 .lb-stage.dragging{{cursor:grabbing}}
 .lb-track{{position:absolute;inset:0;display:flex;width:300%;height:100%;transform:translate3d(-33.333333%,0,0);will-change:transform}}
@@ -2378,17 +2639,33 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .lb-nav:disabled{{opacity:.25;cursor:default}}
 .lb-prev{{left:.65rem}}
 .lb-next{{right:.65rem}}
-.lbl-sel{{font:inherit;font-size:.84rem;color:var(--ink);background:var(--field);border:1px solid var(--border);border-radius:4px;padding:.28rem .5rem;cursor:pointer}}
-.active-lbl-chips{{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;margin-top:.45rem}}
+.lbl-sel{{display:none}}
+.active-lbl-chips{{display:flex;flex-wrap:wrap;align-items:center;gap:.38rem;margin-top:.42rem}}
 .active-lbl-chips[hidden]{{display:none}}
-.active-lbl-chip,.lbl-mode-btn{{font:inherit;font-size:.8rem;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:999px;padding:.16rem .6rem;cursor:pointer}}
+.active-lbl-chip,.lbl-mode-btn{{display:inline-flex;align-items:center;gap:.3rem;font:inherit;font-size:.82rem;line-height:1.2;color:var(--ink);background:var(--field);border:1px solid var(--border);border-radius:999px;padding:.24rem .68rem;cursor:pointer;white-space:nowrap;flex:none;transition:background .12s ease,border-color .12s ease,color .12s ease}}
 .active-lbl-chip:hover,.lbl-mode-btn:hover{{border-color:var(--accent);color:var(--accent)}}
+.active-lbl-chip.is-active{{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}}
+.active-lbl-chip.is-active:hover{{color:#fff;opacity:.92}}
+.active-lbl-chip .lbl-cnt{{font-size:.72rem;opacity:.7;font-variant-numeric:tabular-nums}}
+.lbl-mode-btn{{background:var(--hover);color:var(--muted);border-style:dashed}}
+.lbl-mgr-chip{{margin-left:auto}}
+.lbl-backdrop{{display:none}}
+.lbl-panel{{margin-top:.45rem;background:var(--field);border:1px solid var(--border);border-radius:12px;padding:.7rem .8rem;box-shadow:inset 0 1px 0 var(--specular),0 12px 32px rgba(0,0,0,.18)}}
+.lbl-panel[hidden]{{display:none !important}}
+.lbl-panel-top{{display:flex;align-items:center;gap:.45rem;margin-bottom:.55rem}}
+.lbl-panel-top input{{flex:1;min-width:0;font:inherit;font-size:.95rem;color:var(--ink);background:var(--paper);border:1px solid var(--border);border-radius:10px;padding:.4rem .75rem;min-height:2.4rem}}
+.lbl-panel-grid{{display:flex;flex-wrap:wrap;gap:.42rem;max-height:42vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:.12rem 0}}
+.lbl-panel-empty{{font-size:.84rem;color:var(--muted);padding:.3rem 0}}
+.lbl-panel-foot{{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin-top:.6rem;padding-top:.55rem;border-top:1px solid var(--line)}}
+.lbl-panel-foot .lbl-panel-spacer{{flex:1}}
 .search-tips{{margin-top:.3rem;font-size:.8rem;color:var(--muted)}}
 .search-tips summary{{cursor:pointer;display:inline-block;color:var(--accent);user-select:none}}
 .search-tips-grid{{display:flex;flex-wrap:wrap;gap:.35rem .5rem;margin-top:.35rem;align-items:center}}
 .search-tip-chip{{font:12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:4px;padding:.18rem .48rem;cursor:pointer}}
 .search-tip-chip:hover{{border-color:var(--accent);color:var(--accent)}}
 .item-labels{{display:flex;flex-wrap:wrap;gap:.28rem;margin-top:.28rem}}
+.row-meta-wrap{{display:contents}}
+.mob-meta{{display:none}}
 .card .item-labels{{margin-top:.22rem}}
 .lbl-pill{{display:inline-flex;align-items:center;gap:.22rem;font:inherit;font-size:.74rem;line-height:1.25;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:999px;padding:.08rem .46rem;cursor:pointer;text-decoration:none}}
 .lbl-pill:hover{{border-color:var(--accent);color:var(--accent)}}
@@ -2401,11 +2678,41 @@ tr.is-hidden td,a.card.is-hidden{{opacity:.62}}
 .fs-dot.c-1{{background:#8e8e93}}.fs-dot.c-2{{background:#34c759}}.fs-dot.c-3{{background:#af52de}}.fs-dot.c-4{{background:#007aff}}.fs-dot.c-5{{background:#ffcc00}}.fs-dot.c-6{{background:#ff3b30}}.fs-dot.c-7{{background:#ff9500}}
 .act-grp{{display:inline-flex;align-items:center;justify-content:flex-end;gap:.2rem}}
 button.fav-act,button.lbl-act,button.hide-act,a.dl{{display:inline-grid;place-items:center;text-decoration:none;color:var(--muted);min-width:2.15rem;min-height:2.15rem;padding:0;border-radius:6px;background:transparent;border:1px solid transparent;cursor:pointer;font:inherit;font-size:1.15rem;line-height:1;transition:background .12s ease,border-color .12s ease,color .12s ease}}
+.act-svg{{width:1.12rem;height:1.12rem;display:block}}
 button.fav-act[aria-pressed="true"]{{color:var(--accent)}}
 button.hide-act[data-currently-hidden="1"]{{color:var(--accent)}}
 button.fav-act:hover,button.lbl-act:hover,button.hide-act:hover,a.dl:hover{{color:var(--accent);background:var(--hover);border-color:var(--line)}}
-@media(pointer:coarse){{button.fav-act,button.lbl-act,button.hide-act,a.dl{{min-width:2.55rem;min-height:2.55rem;font-size:1.3rem}}.lbl-pill{{font-size:.8rem;padding:.14rem .52rem}}.lbl-pill-x{{font-size:1rem;padding:.05rem .22rem}}}}
-td.act,th.act{{width:9.5rem}}
+@media(pointer:coarse){{button.fav-act,button.lbl-act,button.hide-act,a.dl{{min-width:2.55rem;min-height:2.55rem;font-size:1.3rem}}.act-svg{{width:1.25rem;height:1.25rem}}.lbl-pill{{font-size:.8rem;padding:.14rem .52rem}}.lbl-pill-x{{font-size:1rem;padding:.05rem .22rem}}}}
+.mob-only{{display:none}}
+td.act,th.act{{width:10.5rem}}
+table#list-view thead{{display:none}}
+table#list-view.stacked-media,table#list-view.stacked-media tbody,table#list-view.wide-media,table#list-view.wide-media tbody{{display:block;width:100%}}
+table#list-view.stacked-media tbody tr,table#list-view.wide-media tbody tr{{display:flex;background:var(--field);border:1px solid var(--line);border-radius:14px;margin-bottom:4px;overflow-x:clip}}
+table#list-view.stacked-media tbody tr.selected,table#list-view.wide-media tbody tr.selected{{border-color:var(--accent)}}
+table#list-view.stacked-media tbody td,table#list-view.wide-media tbody td{{display:block;padding:0;border:0;background:transparent;border-radius:0}}
+table#list-view.stacked-media tbody td.size,table#list-view.stacked-media tbody td.mtime,table#list-view.wide-media tbody td.size,table#list-view.wide-media tbody td.mtime{{display:none}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"]{{flex-direction:column;gap:.2rem;padding:.6rem .72rem .42rem}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] td.name{{width:100%}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] td.name .row-main{{display:flex;flex-direction:column;align-items:stretch;gap:.36rem;width:100%}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] a.row-thumb{{display:block;width:100%}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] .thumb-box{{width:min(var(--list-thumb,240px),100%);height:auto;aspect-ratio:4/3;max-height:74vh;margin:0 auto;border-radius:12px}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] .name-head > a.row-title,table#list-view.wide-media tbody tr[data-is-dir="0"] .name-head > a.row-title{{white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word;font-weight:600;font-size:.98rem;line-height:1.35}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] .row-meta-wrap,table#list-view.wide-media tbody tr[data-is-dir="0"] .row-meta-wrap{{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .5rem;margin-top:.22rem}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] .mob-meta,table#list-view.wide-media tbody tr[data-is-dir="0"] .mob-meta{{display:inline-block;font-size:.82rem;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] .item-labels,table#list-view.wide-media tbody tr[data-is-dir="0"] .item-labels{{display:inline-flex;flex-wrap:wrap;gap:.28rem;margin-top:0}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] td.act{{width:100%;text-align:right}}
+table#list-view.stacked-media tbody tr[data-is-dir="0"] td.act .act-grp{{display:flex;justify-content:flex-end;align-items:center;gap:.3rem;width:100%}}
+table#list-view.wide-media tbody tr[data-is-dir="0"]{{position:relative;flex-direction:row;align-items:stretch;padding:.65rem .85rem;gap:.6rem}}
+table#list-view.wide-media tbody tr[data-is-dir="0"] td.name{{flex:1 1 0%;min-width:0}}
+table#list-view.wide-media tbody tr[data-is-dir="0"] td.name .row-main{{display:flex;align-items:center;gap:1.1rem;width:100%}}
+table#list-view.wide-media tbody tr[data-is-dir="0"] td.name .name-col{{flex:1 1 0%;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:.22rem;padding-bottom:2.6rem}}
+table#list-view.wide-media tbody tr[data-is-dir="0"] .thumb-box{{border-radius:12px}}
+table#list-view.wide-media tbody tr[data-is-dir="0"] td.act{{position:absolute;right:.85rem;bottom:.65rem;width:auto}}
+table#list-view.wide-media tbody tr[data-is-dir="0"] td.act .act-grp{{display:inline-flex;align-items:center;gap:.3rem}}
+table#list-view.stacked-media tbody tr[data-is-dir="1"],table#list-view.wide-media tbody tr[data-is-dir="1"]{{flex-direction:row;align-items:center;gap:.25rem;padding:.34rem .65rem;border-radius:12px}}
+table#list-view.stacked-media tbody tr[data-is-dir="1"] td.name,table#list-view.wide-media tbody tr[data-is-dir="1"] td.name{{flex:1 1 0%;min-width:0}}
+table#list-view.stacked-media tbody tr[data-is-dir="1"] td.act,table#list-view.wide-media tbody tr[data-is-dir="1"] td.act{{flex:0 0 auto;width:auto}}
+@media(pointer:coarse){{table#list-view.stacked-media tbody tr,table#list-view.wide-media tbody tr{{margin-bottom:0}}}}
 .card-fav-badge{{position:absolute;top:5px;right:5px;z-index:2;background:rgba(18,16,14,.76);color:#ffd86b;border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:.05rem .36rem;font-size:.76rem;line-height:1.2;pointer-events:none}}
 dialog.lbl-dlg{{width:min(100% - 1.5rem,30rem);max-height:80vh;overflow:auto;background:var(--field);color:var(--ink);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:6px;padding:1.1rem 1.25rem}}
 dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
@@ -2428,20 +2735,34 @@ dialog.lbl-dlg::backdrop{{background:rgba(13,12,11,.68)}}
 .crib-list li{{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;padding:.18rem 0;border-bottom:1px solid var(--line)}}
 .crib-list li:last-child{{border-bottom:0}}
 kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--hover);border:1px solid var(--border);border-radius:4px;white-space:nowrap}}
-@media(max-width:640px){{main{{padding:.85rem .7rem 2.5rem}}th.mtime,td.mtime,th.size,td.size{{display:none}}th,td{{padding:.48rem .45rem}}td.act,th.act{{width:6.2rem}}.lb-nav{{width:2.4rem;height:3.2rem;font-size:1.6rem}}}}
+.ctx-menu{{position:fixed;z-index:260;min-width:13rem;max-width:min(90vw,19rem);background:var(--field);color:var(--ink);border:1px solid var(--border);border-radius:8px;padding:.3rem 0;box-shadow:0 10px 28px rgba(0,0,0,.24);font-size:.86rem}}
+.ctx-menu[hidden]{{display:none}}
+.ctx-menu-hdr{{padding:.28rem .75rem .32rem;font-size:.74rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--line);margin-bottom:.2rem}}
+.ctx-menu button{{display:flex;align-items:center;gap:.5rem;width:100%;border:0;background:transparent;color:var(--ink);font:inherit;text-align:left;padding:.42rem .8rem;cursor:pointer}}
+.ctx-menu button:hover,.ctx-menu button:focus-visible{{background:var(--hover);color:var(--accent);outline:none}}
+.ctx-menu .ctx-sep{{height:1px;background:var(--line);margin:.25rem 0}}
+.swipe-underlay{{position:fixed;z-index:45;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.12rem;overflow:hidden;background:var(--hover);color:var(--muted);font-size:.7rem;font-weight:600;line-height:1.1;transition:background .12s ease,color .12s ease}}
+.swipe-underlay[hidden]{{display:none}}
+.swipe-underlay .sw-ico{{font-size:1.35rem;line-height:1}}
+.swipe-underlay .sw-lbl{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;padding:0 .2rem}}
+.swipe-underlay.ready{{background:var(--accent);color:#fff}}
+.swipe-underlay.deep{{background:var(--ink);color:var(--paper)}}
+@media(max-width:640px){{html,body,main,header,.controls,.subbar,.subbar-left,table#list-view,table#list-view tbody,table#list-view tr,table#list-view td{{max-width:100%;min-width:0}}main{{padding:max(.75rem,env(safe-area-inset-top)) max(.7rem,env(safe-area-inset-right)) max(2.75rem,env(safe-area-inset-bottom)) max(.7rem,env(safe-area-inset-left))}}.top-chrome{{max-width:none;width:auto;margin:calc(max(.75rem,env(safe-area-inset-top)) * -1) calc(max(.7rem,env(safe-area-inset-right)) * -1) .55rem calc(max(.7rem,env(safe-area-inset-left)) * -1);padding:max(.5rem,calc(env(safe-area-inset-top) + .35rem)) max(.7rem,env(safe-area-inset-right)) .35rem max(.7rem,env(safe-area-inset-left))}}table#list-view thead{{display:none !important}}.sort-bar{{gap:.28rem;margin-top:.2rem}}.sort-bar button{{flex:1 1 0%;min-height:2rem;font-size:.82rem;text-align:center;padding:.2rem .35rem}}.mob-only{{display:inline-flex;align-items:center;gap:.3rem}}#shortcuts-btn,#open-label-mgr{{display:none}}.active-lbl-chips{{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;touch-action:pan-x;padding:.14rem 0 .2rem;margin-top:.34rem}}.active-lbl-chips::-webkit-scrollbar{{display:none}}.active-lbl-chip,.lbl-mode-btn{{min-height:2.3rem;padding:.34rem .8rem;font-size:.86rem}}.lbl-mgr-chip{{margin-left:0}}.top-chrome:not(.mob-tools-open) .mob-extra{{display:none !important}}.top-chrome.mob-tools-open{{border-bottom:1.5px solid var(--border);box-shadow:0 12px 32px rgba(0,0,0,.28);border-radius:0 0 18px 18px}}.top-chrome.mob-tools-open .mob-extra{{flex:1 1 calc(50% - .3rem);min-height:2.35rem;padding:.34rem .6rem;font-size:.86rem;justify-content:center;border-radius:11px;box-shadow:inset 0 1px 0 var(--specular)}}.top-chrome.mob-tools-open .mob-extra[aria-pressed="true"]{{background:var(--accent);border-color:var(--accent);color:#fff}}.top-chrome.mob-tools-open #thumb-ctrl{{width:100%;min-height:2.35rem;justify-content:space-between;border-radius:11px;padding:.2rem .65rem;box-shadow:inset 0 1px 0 var(--specular)}}.top-chrome.mob-tools-open #thumb-ctrl input[type="range"]{{flex:1;width:auto}}.top-chrome.mob-tools-open .search-tips{{margin-top:.32rem;padding:.35rem .6rem;background:var(--field);border:1px solid var(--line);border-radius:11px}}.top-chrome.mob-tools-open .mob-tools-handle{{display:flex;width:100%;justify-content:center;align-items:center;padding:.45rem 0 .12rem;margin-top:.2rem;border:0;background:transparent;cursor:ns-resize;touch-action:none;box-shadow:none}}header{{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem;padding-bottom:.34rem;margin-bottom:.34rem;border-bottom:0}}.crumbs{{order:1;flex:1 1 0%;min-width:0;font-size:1.08rem;font-weight:700;letter-spacing:-.015em;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}.controls{{display:contents}}.controls #fav-only-btn{{order:2;min-width:2.38rem;min-height:2.45rem;padding:.34rem .42rem}}.controls #fav-only-btn .fav-btn-txt{{display:none}}.controls #lbl-picker-btn{{order:3;min-width:2.38rem;min-height:2.45rem;padding:.34rem .42rem}}.controls #lbl-picker-btn .lbl-btn-txt{{display:none}}.controls #open-lock-btn{{order:4;min-width:2.38rem;min-height:2.45rem;padding:.34rem .42rem}}.controls #open-lock-btn .lock-btn-txt{{display:none}}.controls #view-toggle-btn{{order:5;min-width:2.38rem;min-height:2.45rem;padding:.34rem .42rem}}.controls #mob-tools-btn{{order:6;min-width:2.38rem;min-height:2.45rem;padding:.34rem .42rem}}.controls #mob-tools-btn .tools-btn-txt{{display:none}}.filter-wrap{{flex:1 0 100%;order:7;min-width:0}}.filter-wrap input[type="search"]{{width:100%;min-width:0;min-height:2.55rem;font-size:1rem;padding:.42rem 2.4rem .42rem .9rem;border-radius:999px;background:var(--field);border:1px solid var(--border);box-shadow:inset 0 1px 2px rgba(0,0,0,.05)}}.filter-clear{{width:2.1rem;height:2.1rem;font-size:1.05rem;right:.24rem}}.controls .mob-extra{{order:10}}.btn.icon-toggle{{min-width:2.55rem;min-height:2.55rem;padding:.38rem .52rem}}.subbar{{gap:.45rem}}.subbar-left{{gap:.45rem;width:100%}}.lbl-sel,.vtoggle,.thumb-ctrl{{max-width:100%}}.btn{{min-height:2.7rem;padding:.46rem .85rem;font-size:.92rem;font-weight:500;border-radius:11px;display:inline-flex;align-items:center;justify-content:center;gap:.32rem;box-shadow:inset 0 1px 0 var(--specular)}}.vtoggle{{border-radius:11px;padding:3px;gap:2px;background:var(--hover);border:1px solid var(--line)}}.vtoggle button{{min-height:2.4rem;padding:.38rem .72rem;font-size:.88rem;border-radius:8px;border:0 !important}}.vtoggle button[aria-pressed="true"]{{background:var(--field);color:var(--accent);box-shadow:0 1px 4px rgba(0,0,0,.14),inset 0 1px 0 var(--specular)}}#type-pills{{flex:1 1 auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}}#type-pills button{{padding:.38rem .25rem;text-align:center}}.lbl-sel{{min-height:2.7rem;padding:.42rem .65rem;font-size:.92rem;border-radius:11px}}.thumb-ctrl{{min-height:2.7rem;padding:.25rem .65rem;border-radius:11px}}.meta{{font-size:.74rem;opacity:.78;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}.lbl-backdrop{{display:block;position:fixed;inset:0;z-index:225;background:rgba(10,9,8,.48);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}}.lbl-backdrop[hidden]{{display:none !important}}.lbl-panel{{position:fixed;left:0;right:0;bottom:0;z-index:230;margin:0;border:0;border-top:1px solid var(--border);border-radius:22px 22px 0 0;padding:.55rem 1rem max(1.1rem,env(safe-area-inset-bottom));background:var(--glass);backdrop-filter:blur(28px) saturate(170%);-webkit-backdrop-filter:blur(28px) saturate(170%);box-shadow:inset 0 1px 0 var(--specular),0 -12px 40px rgba(0,0,0,.32)}}.lbl-panel::before{{content:"";display:block;width:2.6rem;height:.28rem;border-radius:999px;background:var(--border);margin:0 auto .65rem}}.lbl-panel-top input{{min-height:2.75rem;font-size:1rem;border-radius:999px;padding:.45rem .9rem}}.lbl-panel-grid{{max-height:46vh;gap:.48rem}}table#list-view{{background:transparent;border:0;border-radius:0;overflow:visible}}table#list-view,table#list-view thead,table#list-view tbody{{display:block;width:100%}}table#list-view thead tr{{display:flex;align-items:center;border-bottom:1px solid var(--line);margin-bottom:.35rem}}table#list-view thead th{{display:block;flex:1;padding:.32rem .45rem;border:0;background:transparent}}table#list-view tbody tr{{display:flex;flex-direction:column;gap:.14rem;padding:.52rem .55rem;margin-bottom:0;background:var(--field);border:1px solid var(--line);border-radius:14px;box-shadow:inset 0 1px 0 var(--specular);overflow-x:clip}}table#list-view tbody tr.selected{{border-color:var(--accent)}}table#list-view tbody td{{display:block;width:100%;padding:0;border:0;background:transparent;border-radius:0}}table#list-view tbody td:first-child,table#list-view tbody td:last-child{{border:0;border-radius:0}}table#list-view th.mtime,table#list-view td.mtime,table#list-view th.size,table#list-view td.size,table#list-view th.act{{display:none}}.grid{{--thumb-gap:0px}}td.name .row-main{{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:.55rem;row-gap:.14rem;width:100%}}td.name .row-main:has(> button.fold-btn){{grid-template-columns:auto auto minmax(0,1fr)}}td.name .row-main.nested{{--indent-step:.42rem;padding-left:calc(min(var(--depth,0),4) * var(--indent-step) + .3rem);background-size:calc(min(var(--depth,0),4) * var(--indent-step)) 100%;width:100%}}td.name .name-col{{display:flex;flex-direction:column;justify-content:center;gap:.16rem;min-width:0;max-width:100%;overflow:hidden}}td.name .name-head{{min-width:0;max-width:100%;overflow:hidden}}td.name .name-head > a.row-title{{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-line-clamp:unset;font-weight:500}}td.name .row-meta-wrap{{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem .42rem;width:100%;min-width:0}}td.name .row-meta-wrap:empty{{display:none}}td.name .mob-meta{{display:inline-block;flex:0 0 auto;font-size:.75rem;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}}td.name .item-labels{{display:inline-flex;flex-wrap:wrap;gap:.24rem;margin-top:0;flex:0 1 auto;min-width:0}}a.row-thumb{{display:inline-flex;min-width:0;max-width:100%;align-self:center}}.thumb-box{{width:min(var(--list-thumb,48px),42vw);height:min(var(--list-thumb,48px),42vw);border-radius:10px}}.ico{{width:2.1rem;font-size:1.5rem}}table#list-view tbody tr[data-is-dir="0"]{{padding:.44rem .5rem .3rem}}table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"]{{padding:.58rem .6rem .4rem;border-radius:16px}}table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] td.name .row-main{{grid-template-columns:minmax(0,1fr);justify-items:stretch;row-gap:.34rem}}table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] a.row-thumb{{display:block;width:100%}}table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] .thumb-box{{width:min(var(--list-thumb,180px),100%);height:auto;aspect-ratio:4/3;max-height:78vw;margin:0 auto;border-radius:12px}}table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] .ico{{width:2.5rem;font-size:1.8rem}}table#list-view tbody tr[data-is-dir="1"]{{flex-direction:row;flex-wrap:wrap;align-items:center;gap:.1rem .2rem;padding:.3rem .42rem;margin-bottom:0;border-radius:12px}}table#list-view tbody tr[data-is-dir="1"] td.name{{flex:1 1 0%;width:auto;min-width:0}}table#list-view tbody tr[data-is-dir="1"] td.name .row-main{{column-gap:.28rem;row-gap:.08rem}}table#list-view tbody tr[data-is-dir="1"] td.name .name-head > a.row-title{{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.25}}table#list-view tbody tr[data-is-dir="1"] td.act{{flex:0 0 auto;width:auto;margin-top:0}}table#list-view tbody tr[data-is-dir="1"] td.act .act-grp{{gap:.05rem;width:auto;flex-wrap:nowrap}}table#list-view tbody tr[data-is-dir="1"] .act-grp button{{min-width:2.2rem;min-height:2.2rem}}table#list-view tbody tr[data-is-dir="1"] .act-svg{{width:1.08rem;height:1.08rem}}table#list-view tbody tr[data-is-dir="0"] td.act{{width:100%;margin-top:.04rem;padding-top:0;border-top:0;text-align:right}}td.act:empty{{display:none}}td.act .act-grp{{display:flex;justify-content:flex-end;align-items:center;gap:.28rem;width:100%;flex-wrap:wrap}}table#list-view tbody tr[data-is-dir="0"] button.fav-act,table#list-view tbody tr[data-is-dir="0"] button.lbl-act,table#list-view tbody tr[data-is-dir="0"] button.hide-act,table#list-view tbody tr[data-is-dir="0"] a.dl{{min-width:2.4rem;min-height:2.3rem;border-radius:9px}}table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] button.fav-act,table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] button.lbl-act,table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] button.hide-act,table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] a.dl{{min-width:2.7rem;min-height:2.65rem;border-radius:10px}}table#list-view tbody tr[data-is-dir="0"] .act-svg{{width:1.2rem;height:1.2rem}}table#list-view.mobile-big-thumbs tbody tr[data-is-dir="0"] .act-svg{{width:1.3rem;height:1.3rem}}.lb-nav{{width:2.4rem;height:3.2rem;font-size:1.6rem}}}}
+@media(min-width:641px) and (max-width:960px) and (pointer:coarse){{table{{border-spacing:0}}.grid{{--thumb-gap:0px}}td.size,th.size{{width:5.2rem}}td.mtime,th.mtime{{width:8.6rem}}td.act,th.act{{width:8.8rem}}}}
 </style>
 <script>(function(){{try{{var t=localStorage.getItem('ms.theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true"><defs><linearGradient id="ms-fld-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.96"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0.72"/></linearGradient></defs></svg>
 <main>
 <div id="top-chrome" class="top-chrome">
 <header>
 <nav class="crumbs" aria-label="Breadcrumb">{" <span class='sep'>/</span> ".join(crumbs)}</nav>
 <div class="controls">
-<span class="filter-wrap"><input id="filter" type="search" placeholder="Search files &amp; labels… (e.g. label:fav ext:mp4)" title='Supports: "exact phrase", OR, NOT, -exclude, (grouping), label:, ext:, type:, path:, is:hidden, is:labeled, is:fav' autocomplete="off" aria-label="Search files and labels"><button id="filter-clear" class="filter-clear" type="button" aria-label="Clear search" title="Clear search (Esc)" hidden>✕</button></span>
-<button id="rec-btn" class="btn" type="button" aria-pressed="false" title="Include all subfolders (persists across folders)">Recursive</button>
-<div class="vtoggle" role="group" aria-label="View mode">
-<button id="v-list" type="button" aria-pressed="true">List</button>
-<button id="v-grid" type="button" aria-pressed="false">Grid</button>
-</div>
+<span class="filter-wrap"><input id="filter" type="search" placeholder="Search files &amp; labels…" title='Supports: "exact phrase", OR, NOT, -exclude, (grouping), label:, ext:, type:, path:, is:hidden, is:labeled, is:fav' autocomplete="off" aria-label="Search files and labels"><button id="filter-clear" class="filter-clear" type="button" aria-label="Clear search" title="Clear search (Esc)" hidden>✕</button></span>
+<button id="fav-only-btn" class="btn" type="button" aria-pressed="false" title="Show Favorites" aria-label="Show Favorites"><svg class="act-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.5 15.09 8.76 22 9.77 17 14.64 18.18 21.5 12 18.27 5.82 21.5 7 14.64 2 9.77 8.91 8.76 12 2.5"/></svg><span class="fav-btn-txt"> Favorites</span></button>
+<button id="lbl-picker-btn" class="btn" type="button" aria-expanded="false" aria-pressed="false" title="Browse &amp; filter all labels" aria-label="Labels"><svg class="act-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.4" fill="currentColor" stroke="none"/></svg><span class="lbl-btn-txt"> Labels</span></button>
+<button id="rec-btn" class="btn mob-extra" type="button" aria-pressed="false" title="Include all subfolders (persists across folders)">Recursive</button>
+<button id="view-toggle-btn" class="btn icon-toggle" type="button" title="Switch to Grid view" aria-label="Toggle List / Grid view"></button>
+<button id="mob-tools-btn" class="btn mob-only" type="button" aria-expanded="false" aria-pressed="false" aria-label="Tools" title="Recursive, thumbnail size, locks &amp; tools"><svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="var(--field)"/><circle cx="15" cy="12" r="2" fill="var(--field)"/><circle cx="11" cy="18" r="2" fill="var(--field)"/></svg><span class="tools-btn-txt"> Tools</span></button>
 {lock_html}
 {open_lock_html}
 <button id="shortcuts-btn" class="btn" type="button" aria-haspopup="dialog" title="Keyboard shortcuts (?)">⌨ Shortcuts</button>
@@ -2457,11 +2778,10 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <button type="button" data-type="videos" aria-pressed="false">Videos</button>
 <button type="button" data-type="folders" aria-pressed="false">Folders</button>
 </div>
+<button id="fold-all-btn" class="btn icon-toggle" type="button" aria-pressed="false" aria-label="Collapse or expand top folders" title="Temporarily collapse or expand top-level folders (keeps subfolder states)" hidden></button>
 {hidden_only_btn_html}
-<button id="fav-only-btn" class="btn" type="button" aria-pressed="false" title="Show Favorites">☆ Favorites</button>
-<select id="label-filter-sel" class="lbl-sel" aria-label="Filter by label"><option value="">🏷 Filter label…</option></select>
-<button id="open-label-mgr" class="btn" type="button" title="Create, rename, delete, or backup labels">🏷 Manage</button>
-<div id="thumb-ctrl" class="thumb-ctrl" role="group" aria-label="Thumbnail size">
+<select id="label-filter-sel" class="lbl-sel mob-extra" aria-label="Filter by label"><option value="">🏷 Filter label…</option></select>
+<div id="thumb-ctrl" class="thumb-ctrl mob-extra" role="group" aria-label="Thumbnail size">
 <button id="thumb-dec" type="button" title="Smaller thumbnails" aria-label="Smaller thumbnails">−</button>
 <input id="thumb-range" type="range" min="110" max="420" step="10" value="170" aria-label="Thumbnail size">
 <button id="thumb-inc" type="button" title="Larger thumbnails" aria-label="Larger thumbnails">+</button>
@@ -2471,7 +2791,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <div class="meta"><span id="summary">Loading…</span> <output id="unmount-status" role="status" aria-live="polite"></output></div>
 </div>
 <div id="active-label-chips" class="active-lbl-chips" aria-label="Active label filters" hidden></div>
-<details class="search-tips">
+<details class="search-tips mob-extra">
 <summary>Search tips</summary>
 <div class="search-tips-grid">
 <span>Click to insert:</span>
@@ -2484,6 +2804,26 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 <button type="button" class="search-tip-chip" data-example='(jpg OR png) -label:archive'>(jpg OR png) -label:archive</button>
 </div>
 </details>
+<div id="sort-bar" class="sort-bar" role="group" aria-label="Sort items">
+<button type="button" data-sort="name" aria-pressed="false">Name</button>
+<button type="button" data-sort="size" aria-pressed="false">Size</button>
+<button type="button" data-sort="date" aria-pressed="false" title="Sort by Modified date; click again quickly to cycle to Created date">Date</button>
+</div>
+<button id="mob-tools-handle" class="mob-tools-handle mob-extra" type="button" aria-label="Hide tools" title="Drag up or tap to hide tools"><span class="sheet-pill"></span></button>
+</div>
+<div id="lbl-backdrop" class="lbl-backdrop" hidden></div>
+<div id="lbl-panel" class="lbl-panel" role="region" aria-label="Browse and filter labels" hidden>
+<div class="lbl-panel-top">
+<input id="lbl-panel-search" type="search" placeholder="Filter labels…" autocomplete="off" aria-label="Filter labels">
+<button id="lbl-panel-close" class="btn" type="button">Done</button>
+</div>
+<div id="lbl-panel-grid" class="lbl-panel-grid"></div>
+<div class="lbl-panel-foot">
+<button id="lbl-panel-mode" class="lbl-mode-btn" type="button" hidden>Match: All</button>
+<button id="lbl-panel-clear" class="lbl-mode-btn" type="button" hidden>✕ Clear</button>
+<span class="lbl-panel-spacer"></span>
+<button id="lbl-panel-mgr" class="btn" type="button">＋ Manage labels</button>
+</div>
 </div>
 <table id="list-view">
 <thead><tr>
@@ -2563,18 +2903,24 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 </div>
 </div>
 </dialog>
+<div id="row-ctx-menu" class="ctx-menu" role="menu" hidden></div>
+<div id="swipe-underlay" class="swipe-underlay" aria-hidden="true" hidden></div>
+<div id="ptr-ind" class="ptr-ind" aria-hidden="true">↓ Pull to refresh</div>
 <div id="lb" class="lb" role="dialog" aria-modal="true" aria-label="Media viewer" hidden>
 <button id="lb-close-top" class="lb-close-top" type="button" aria-label="Close">✕</button>
 <div class="lb-bar">
+<button id="lb-bar-handle" class="lb-bar-handle" type="button" aria-label="Hide controls" title="Drag down or tap to hide controls"><span class="sheet-pill"></span></button>
+<div class="lb-meta-row">
 <span id="lb-title" class="lb-title"></span>
 <span id="lb-pills" class="lb-pills"></span>
 <span id="lb-count" class="lb-count"></span>
+</div>
 <div class="lb-acts">
 <button id="lb-zout" type="button" title="Zoom out (-)">−</button>
-<button id="lb-zoom" type="button" aria-pressed="false" title="Toggle 2× zoom (Z)">🔍 100%</button>
+<button id="lb-zoom" type="button" aria-pressed="false" title="Toggle 2× zoom (Z)">100%</button>
 <button id="lb-zin" type="button" title="Zoom in (+)">+</button>
 <span id="lb-slide-grp" class="lb-slide-grp">
-<button id="lb-slide" type="button" aria-pressed="false" title="Toggle slideshow (Space)">▶ Slide</button>
+<button id="lb-slide" type="button" aria-pressed="false" title="Toggle slideshow (Space)"><svg class="btn-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>
 <select id="lb-slide-sec" aria-label="Slideshow interval" title="Slideshow interval (↑ faster / ↓ slower)">
 <option value="1">1s</option>
 <option value="1.5">1.5s</option>
@@ -2589,13 +2935,11 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 </select>
 </span>
 <button id="lb-kb" type="button" aria-pressed="false" title="Ken Burns motion (K)">KB</button>
-<button id="lb-shuffle" type="button" aria-pressed="false" title="Random slide order (R)">🔀</button>
-<button id="lb-fav" type="button" aria-pressed="false" title="Toggle Favorite (S)">☆</button>
-<button id="lb-lbl" type="button" title="Edit labels (L)">🏷 Label</button>
-<button id="lb-fs" type="button" aria-pressed="false" title="Fullscreen (F)">⛶</button>
-<button id="lb-share" type="button" title="Share MediaServe link">⤴ Share</button>
-<a id="lb-raw" target="_blank" rel="noopener">↗ Raw</a>
-<a id="lb-dl">⬇ Download</a>
+<button id="lb-shuffle" type="button" aria-pressed="false" title="Random slide order (R)" aria-label="Random slide order"><svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
+<button id="lb-fav" type="button" aria-pressed="false" title="Toggle Favorite (S)" aria-label="Toggle Favorite"><svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.5 15.09 8.76 22 9.77 17 14.64 18.18 21.5 12 18.27 5.82 21.5 7 14.64 2 9.77 8.91 8.76 12 2.5"/></svg></button>
+<button id="lb-lbl" type="button" title="Edit labels (L)" aria-label="Edit labels"><svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.4" fill="currentColor" stroke="none"/></svg></button>
+<button id="lb-fs" type="button" aria-pressed="false" title="Fullscreen (F)" aria-label="Fullscreen"><svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
+<a id="lb-dl" title="Download / Share original" aria-label="Download or share original"><svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 20h14"/></svg></a>
 <button id="lb-close" type="button" aria-label="Close">✕</button>
 </div>
 </div>
@@ -2622,7 +2966,7 @@ kbd{{display:inline-block;padding:.1rem .38rem;font:600 11.5px/1.2 ui-monospace,
 </div>
 </div>
 <script src="{html.escape(prefix)}slideshow-fx.js?v=2"></script>
-<script src="{html.escape(prefix)}labels-ui.js"></script>
+<script src="{html.escape(prefix)}labels-ui.js?v=7"></script>
 <script>
 'use strict';
 const INITIAL_ITEMS = {initial_json};
@@ -2639,11 +2983,134 @@ const LS_PREFIX = {json.dumps(ls_prefix)};
 const CAN_HIDE = {json.dumps(can_hide_items)};
 const VIDEO_AUTOPLAY = {json.dumps(rt.config.video_autoplay)};
 const HAS_PASSCODE = {json.dumps(has_passcode)};
+const HAS_OPEN_PASSCODE = {json.dumps(bool(rt.config.access_passcode_hash))};
+const AUTO_LOCK_BG = {json.dumps(self.server.config.auto_lock_on_background)};
 const UNLOCKED = {json.dumps(unlocked)};
 const BATCH = 80;
+let suppressBgLock = false;
+if (AUTO_LOCK_BG && (HAS_OPEN_PASSCODE || UNLOCKED)) {{
+  let bgLocked = false;
+  const triggerBgLock = () => {{
+    if (suppressBgLock || bgLocked) return;
+    bgLocked = true;
+    try {{
+      if (HAS_OPEN_PASSCODE) navigator.sendBeacon(PREFIX + '_api/open-lock');
+      if (UNLOCKED) navigator.sendBeacon(PREFIX + '_api/lock');
+    }} catch {{}}
+  }};
+  document.addEventListener('visibilitychange', () => {{
+    if (document.hidden) triggerBgLock();
+    else if (bgLocked) location.reload();
+  }});
+  window.addEventListener('pagehide', triggerBgLock);
+  window.addEventListener('pageshow', () => {{
+    if (bgLocked) location.reload();
+  }});
+}}
 
 const mainEl = document.querySelector('main');
 const topChrome = document.getElementById('top-chrome');
+const mobToolsBtn = document.getElementById('mob-tools-btn');
+const SVG_LOCK = '<svg class="act-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+const SVG_UNLOCK = '<svg class="act-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>';
+const SVG_DL = '<svg class="act-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 20h14"/></svg>';
+const SVG_FOLDER = '<svg class="fld-svg" viewBox="0 0 24 20" fill="none" aria-hidden="true"><path d="M2 4.6C2 3.16 3.16 2 4.6 2H9.1C9.72 2 10.31 2.28 10.7 2.76L11.75 4.05H19.4C20.84 4.05 22 5.21 22 6.65V8H2V4.6Z" fill="currentColor" fill-opacity="0.68"/><rect x="2" y="5.6" width="20" height="12.4" rx="2.6" fill="url(#ms-fld-g)"/><path d="M4.2 6.35H19.8" stroke="rgba(255,255,255,0.28)" stroke-width="0.75" stroke-linecap="round"/></svg>';
+const SVG_VIEW_GRID = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>';
+const SVG_VIEW_LIST = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1.2" fill="currentColor"/><circle cx="4" cy="12" r="1.2" fill="currentColor"/><circle cx="4" cy="18" r="1.2" fill="currentColor"/></svg>';
+const SVG_FOLD_COLLAPSE = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="7 4 12 9 17 4"/><polyline points="7 20 12 15 17 20"/></svg>';
+const SVG_FOLD_EXPAND = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="7 9 12 4 17 9"/><polyline points="7 15 12 20 17 15"/></svg>';
+const SVG_PLAY = '<svg class="btn-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+const SVG_PAUSE = '<svg class="btn-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1"/><rect x="14" y="4" width="5" height="16" rx="1"/></svg>';
+const SVG_STAR_OFF = '<svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.5 15.09 8.76 22 9.77 17 14.64 18.18 21.5 12 18.27 5.82 21.5 7 14.64 2 9.77 8.91 8.76 12 2.5"/></svg>';
+const SVG_STAR_ON = '<svg class="btn-svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2.5 15.09 8.76 22 9.77 17 14.64 18.18 21.5 12 18.27 5.82 21.5 7 14.64 2 9.77 8.91 8.76 12 2.5"/></svg>';
+function setMobToolsOpen(open) {{
+  if (!topChrome || !mobToolsBtn) return;
+  topChrome.classList.toggle('mob-tools-open', open);
+  mobToolsBtn.setAttribute('aria-expanded', String(open));
+  mobToolsBtn.setAttribute('aria-pressed', String(open));
+}}
+if (mobToolsBtn && topChrome) {{
+  mobToolsBtn.addEventListener('click', (e) => {{
+    e.stopPropagation();
+    setMobToolsOpen(!topChrome.classList.contains('mob-tools-open'));
+  }});
+  document.addEventListener('pointerdown', (e) => {{
+    if (!topChrome.classList.contains('mob-tools-open')) return;
+    if (e.target instanceof Node && topChrome.contains(e.target)) return;
+    setMobToolsOpen(false);
+  }});
+  document.addEventListener('keydown', (e) => {{
+    if (e.key === 'Escape' && topChrome.classList.contains('mob-tools-open')) setMobToolsOpen(false);
+  }});
+  const toolsHandle = document.getElementById('mob-tools-handle');
+  if (toolsHandle) {{
+    let thY = 0;
+    let thDragged = false;
+    toolsHandle.addEventListener('pointerdown', (e) => {{ thY = e.clientY; thDragged = false; }});
+    toolsHandle.addEventListener('pointermove', (e) => {{
+      if (thY && e.clientY - thY < -20) {{ thDragged = true; thY = 0; setMobToolsOpen(false); }}
+    }});
+    toolsHandle.addEventListener('click', () => {{ if (!thDragged) setMobToolsOpen(false); thY = 0; }});
+  }}
+}}
+async function downloadOrShareMedia(rawUrl, filename) {{
+  const name = filename || decodeURIComponent((rawUrl || '').split('?')[0].split('/').pop() || 'media');
+  const isStandaloneOrIos = Boolean(window.navigator.standalone) || /iP(hone|ad|od)/.test(navigator.userAgent || '');
+  if (!isStandaloneOrIos) {{
+    const a = document.createElement('a');
+    a.href = rawUrl;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }}
+  if (typeof showLbToast === 'function' && !lb.hidden) showLbToast('Preparing download…');
+  try {{
+    const resp = await fetch(rawUrl);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const blob = await resp.blob();
+    const file = new File([blob], name, {{type: blob.type || 'application/octet-stream'}});
+    if (navigator.canShare && navigator.canShare({{files: [file]}})) {{
+      suppressBgLock = true;
+      try {{
+        await navigator.share({{files: [file], title: name}});
+      }} finally {{
+        setTimeout(() => {{ suppressBgLock = false; }}, 1200);
+      }}
+      return;
+    }}
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
+  }} catch (err) {{
+    if (err && err.name === 'AbortError') return;
+    if (typeof showLbToast === 'function' && !lb.hidden) showLbToast('Download failed');
+  }}
+}}
+document.addEventListener('click', (e) => {{
+  const a = e.target instanceof Element ? e.target.closest('a.dl, #lb-dl') : null;
+  if (!a || !a.href) return;
+  const isStandaloneOrIos = Boolean(window.navigator.standalone) || /iP(hone|ad|od)/.test(navigator.userAgent || '');
+  if (!isStandaloneOrIos) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const fname = a.dataset.filename || '';
+  downloadOrShareMedia(a.href, fname);
+}});
+const adminNavLink = document.getElementById('admin-nav-link');
+if (adminNavLink) {{
+  adminNavLink.addEventListener('click', () => {{
+    const base = adminNavLink.getAttribute('href').split('?')[0];
+    const ret = location.pathname + location.search;
+    adminNavLink.setAttribute('href', base + '?return=' + encodeURIComponent(ret));
+  }});
+}}
 const filter = document.getElementById('filter');
 const filterClear = document.getElementById('filter-clear');
 const recBtn = document.getElementById('rec-btn');
@@ -2658,18 +3125,18 @@ const thumbVal = document.getElementById('thumb-val');
 const summaryEl = document.getElementById('summary');
 const sentinel = document.getElementById('sentinel');
 const loadMoreBtn = document.getElementById('load-more');
-const vList = document.getElementById('v-list');
-const vGrid = document.getElementById('v-grid');
+const viewToggleBtn = document.getElementById('view-toggle-btn');
 const hiddenOnlyBtn = document.getElementById('hidden-only-btn');
+const foldAllBtn = document.getElementById('fold-all-btn');
 const typeButtons = [...document.querySelectorAll('#type-pills button[data-type]')];
-const sortButtons = [...document.querySelectorAll('th button[data-sort]')];
+const sortButtons = [...document.querySelectorAll('button[data-sort]')];
 
 const TYPE_KEYS = ['images', 'videos', 'folders'];
 const THUMB_MIN_PX = 110;
-const THUMB_MAX_PX = 420;
+const THUMB_MAX_PX = 900;
 const THUMB_HIRES_PX = 200;
 const LIST_THUMB_MIN_PX = 40;
-const LIST_THUMB_MAX_PX = 240;
+const LIST_THUMB_MAX_PX = 900;
 const LIST_THUMB_HIRES_PX = 140;
 let recursive = true;
 let hiddenOnly = false;
@@ -2684,17 +3151,32 @@ let rawItems = [];
 let activeItems = [];
 let recursiveCatalog = null; // cached full recursive list for CUR_DIR when not truncated
 let isRootSearchActive = false;
+let lastFilterKey = '';
 const COLLAPSED_STORAGE_KEY = LS_PREFIX + 'collapsed:' + CUR_DIR;
 let collapsedDirs = new Set();
+let persistedCollapsedDirs = new Set();
+let filterCollapsedDirs = new Set();
+function canFoldItems() {{
+  return recursive || isRootSearchActive;
+}}
+function activeCollapsedSet() {{
+  return isRootSearchActive ? filterCollapsedDirs : collapsedDirs;
+}}
 let selectedPath = '';
 let rendered = 0;
 let isTruncated = false;
+let serverHasMore = false;
+let serverNextOffset = 0;
+let serverPageLoading = false;
+let lastSearchBaseUrl = '';
 let recAbort = null;
 let filterTimer = null;
+let sortPollTimer = null;
+let bgSortProgress = null; // {{done, total}} while background size/mtime sort is running
 
 function saveCollapsedDirs() {{
   try {{
-    const arr = [...collapsedDirs];
+    const arr = [...persistedCollapsedDirs];
     if (arr.length) localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(arr));
     else localStorage.removeItem(COLLAPSED_STORAGE_KEY);
   }} catch {{}}
@@ -2708,12 +3190,16 @@ try {{
   if (UNLOCKED && localStorage.getItem(LS_PREFIX + 'hiddenOnly') === '1') hiddenOnly = true;
   const savedCollapsed = JSON.parse(localStorage.getItem(COLLAPSED_STORAGE_KEY) || '[]');
   if (Array.isArray(savedCollapsed)) {{
-    collapsedDirs = new Set(savedCollapsed.filter((s) => typeof s === 'string' && s.length > 0));
+    const clean = savedCollapsed.filter((s) => typeof s === 'string' && s.length > 0);
+    collapsedDirs = new Set(clean);
+    persistedCollapsedDirs = new Set(clean);
   }}
+  const SORT_STORAGE_KEY = LS_PREFIX + 'sort:' + CUR_DIR;
   const urlSortParams = new URLSearchParams(location.search);
   if (!urlSortParams.has('sort')) {{
-    const savedSort = JSON.parse(localStorage.getItem(LS_PREFIX + 'sort') || 'null');
-    if (savedSort && ['name', 'size', 'mtime'].includes(savedSort.by) && ['asc', 'desc'].includes(savedSort.order)) {{
+    const rawSavedSort = localStorage.getItem(SORT_STORAGE_KEY) || (CUR_DIR === '/' ? localStorage.getItem(LS_PREFIX + 'sort') : null);
+    const savedSort = JSON.parse(rawSavedSort || 'null');
+    if (savedSort && ['name', 'size', 'mtime', 'ctime'].includes(savedSort.by) && ['asc', 'desc'].includes(savedSort.order)) {{
       sortBy = savedSort.by;
       sortOrder = savedSort.order;
     }}
@@ -2773,11 +3259,35 @@ function upgradeThumbsIn(container) {{
   }}
 }}
 
+function currentThumbMax(isGrid) {{
+  const hardMax = isGrid ? THUMB_MAX_PX : LIST_THUMB_MAX_PX;
+  const minPx = isGrid ? THUMB_MIN_PX : LIST_THUMB_MIN_PX;
+  const containerW = (mainEl && mainEl.clientWidth) ? mainEl.clientWidth : window.innerWidth;
+  const winCap = Math.max(minPx, Math.floor((containerW - 24) / 10) * 10);
+  return Math.min(hardMax, winCap);
+}}
+
+function syncListLayoutMode() {{
+  if (!listEl) return;
+  const isMobile = window.innerWidth <= 640;
+  listEl.classList.toggle('mobile-big-thumbs', listThumbSize >= 150);
+  if (isMobile) {{
+    listEl.classList.remove('stacked-media', 'wide-media');
+  }} else {{
+    const w = listEl.clientWidth || (mainEl ? mainEl.clientWidth : window.innerWidth);
+    const useBigCard = listThumbSize >= 160;
+    const useStacked = useBigCard && w < (listThumbSize + 300);
+    const useWide = useBigCard && !useStacked;
+    listEl.classList.toggle('stacked-media', useStacked);
+    listEl.classList.toggle('wide-media', useWide);
+  }}
+}}
+
 function syncThumbCtrl() {{
   const isGrid = viewMode === 'grid';
   const minPx = isGrid ? THUMB_MIN_PX : LIST_THUMB_MIN_PX;
-  const maxPx = isGrid ? THUMB_MAX_PX : LIST_THUMB_MAX_PX;
-  const valPx = isGrid ? thumbSize : listThumbSize;
+  const maxPx = currentThumbMax(isGrid);
+  const valPx = Math.min(isGrid ? thumbSize : listThumbSize, maxPx);
   if (thumbRange) {{
     thumbRange.min = String(minPx);
     thumbRange.max = String(maxPx);
@@ -2791,9 +3301,11 @@ function syncThumbCtrl() {{
 
 function applyThumbSize(nextSize, persist = true) {{
   const prevHiRes = thumbSize >= THUMB_HIRES_PX;
-  thumbSize = Math.max(THUMB_MIN_PX, Math.min(THUMB_MAX_PX, Math.round(nextSize / 10) * 10));
+  const maxPx = currentThumbMax(true);
+  thumbSize = Math.max(THUMB_MIN_PX, Math.min(maxPx, Math.round(nextSize / 10) * 10));
   gridEl.style.setProperty('--thumb-min', thumbSize + 'px');
-  gridEl.style.setProperty('--thumb-gap', thumbSize <= 140 ? '.55rem' : (thumbSize >= 280 ? '1rem' : '.8rem'));
+  const tightTouch = window.matchMedia('(max-width:640px),(pointer:coarse)').matches;
+  gridEl.style.setProperty('--thumb-gap', tightTouch ? '0px' : (thumbSize <= 140 ? '.45rem' : '.55rem'));
   if (persist) {{
     try {{ localStorage.setItem(LS_PREFIX + 'thumbSize', String(thumbSize)); }} catch {{}}
   }}
@@ -2803,14 +3315,20 @@ function applyThumbSize(nextSize, persist = true) {{
 
 function applyListThumbSize(nextSize, persist = true) {{
   const prevHiRes = listThumbSize >= LIST_THUMB_HIRES_PX;
-  listThumbSize = Math.max(LIST_THUMB_MIN_PX, Math.min(LIST_THUMB_MAX_PX, Math.round(nextSize / 10) * 10));
+  const maxPx = currentThumbMax(false);
+  listThumbSize = Math.max(LIST_THUMB_MIN_PX, Math.min(maxPx, Math.round(nextSize / 10) * 10));
   listEl.style.setProperty('--list-thumb', listThumbSize + 'px');
+  syncListLayoutMode();
   if (persist) {{
     try {{ localStorage.setItem(LS_PREFIX + 'listThumbSize', String(listThumbSize)); }} catch {{}}
   }}
   if (!prevHiRes && listThumbSize >= LIST_THUMB_HIRES_PX) upgradeThumbsIn(rowsBody);
   syncThumbCtrl();
 }}
+window.addEventListener('resize', () => {{
+  syncListLayoutMode();
+  syncThumbCtrl();
+}}, {{passive: true}});
 
 function syncToolbar() {{
   const isGrid = viewMode === 'grid';
@@ -2818,8 +3336,12 @@ function syncToolbar() {{
   gridEl.hidden = !isGrid;
   if (mainEl) mainEl.classList.toggle('grid-wide', isGrid);
   syncThumbCtrl();
-  vList.setAttribute('aria-pressed', String(!isGrid));
-  vGrid.setAttribute('aria-pressed', String(isGrid));
+  if (viewToggleBtn) {{
+    viewToggleBtn.innerHTML = isGrid ? SVG_VIEW_LIST : SVG_VIEW_GRID;
+    viewToggleBtn.setAttribute('aria-pressed', String(isGrid));
+    viewToggleBtn.title = isGrid ? 'Grid view — click for List' : 'List view — click for Grid';
+    viewToggleBtn.setAttribute('aria-label', isGrid ? 'Switch to List view' : 'Switch to Grid view');
+  }}
   recBtn.setAttribute('aria-pressed', String(recursive));
   recBtn.textContent = recursive ? 'Recursive: On' : 'Recursive';
   if (hiddenOnlyBtn) {{
@@ -2831,6 +3353,21 @@ function syncToolbar() {{
     const pressed = t === 'all' ? allTypes : (allTypes || selectedTypes.has(t));
     b.setAttribute('aria-pressed', String(pressed));
   }}
+  for (const b of sortButtons) {{
+    const col = b.dataset.sort;
+    const isDateBtn = col === 'date' || col === 'mtime';
+    const isActive = isDateBtn ? (sortBy === 'mtime' || sortBy === 'ctime') : (col === sortBy);
+    b.setAttribute('aria-pressed', String(isActive));
+    if (isDateBtn) {{
+      if (sortBy === 'ctime') b.textContent = 'Created' + (sortOrder === 'desc' ? ' ▼' : ' ▲');
+      else if (sortBy === 'mtime') b.textContent = (col === 'date' ? 'Mod' : 'Modified') + (sortOrder === 'desc' ? ' ▼' : ' ▲');
+      else b.textContent = col === 'date' ? 'Date' : 'Modified';
+    }} else {{
+      const label = col === 'name' ? 'Name' : 'Size';
+      b.textContent = isActive ? (label + (sortOrder === 'desc' ? ' ▼' : ' ▲')) : label;
+    }}
+  }}
+  syncFoldAllBtn();
 }}
 applyThumbSize(thumbSize, false);
 applyListThumbSize(listThumbSize, false);
@@ -2843,7 +3380,7 @@ function matchesType(it) {{
   return false;
 }}
 
-function preorderCompare(a, b) {{
+function preorderCompare(a, b, desc = false) {{
   const ap = a.rel.toLowerCase().split('/');
   const bp = b.rel.toLowerCase().split('/');
   const n = Math.min(ap.length, bp.length);
@@ -2851,19 +3388,53 @@ function preorderCompare(a, b) {{
     const aIsDirSeg = a.is_dir || i < ap.length - 1;
     const bIsDirSeg = b.is_dir || i < bp.length - 1;
     if (aIsDirSeg !== bIsDirSeg) return aIsDirSeg ? 1 : -1;
-    if (ap[i] !== bp[i]) return ap[i] < bp[i] ? -1 : 1;
+    if (ap[i] !== bp[i]) return (ap[i] < bp[i] ? -1 : 1) * (desc ? -1 : 1);
   }}
   return ap.length - bp.length;
 }}
 
+function compareLocalFiles(a, b, rev) {{
+  if (sortBy === 'size') return (((a.size || 0) - (b.size || 0)) || a.name.toLowerCase().localeCompare(b.name.toLowerCase())) * rev;
+  if (sortBy === 'mtime') return (((a.mtime_ts || 0) - (b.mtime_ts || 0)) || a.name.toLowerCase().localeCompare(b.name.toLowerCase())) * rev;
+  if (sortBy === 'ctime') return (((a.ctime_ts || 0) - (b.ctime_ts || 0)) || a.name.toLowerCase().localeCompare(b.name.toLowerCase())) * rev;
+  return (a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.rel.toLowerCase().localeCompare(b.rel.toLowerCase())) * rev;
+}}
+
 function sortList(list) {{
   const rev = sortOrder === 'desc' ? -1 : 1;
+  const wantDirs = allTypes || selectedTypes.has('folders');
+  if (recursive || isRootSearchActive) {{
+    if (wantDirs) {{
+      if (sortBy === 'name') {{
+        return list.slice().sort((a, b) => preorderCompare(a, b, sortOrder === 'desc'));
+      }}
+      // ls -lR style: descend folders in alphabetical preorder; sort local files within each directory.
+      const arr = list.slice().sort((a, b) => preorderCompare(a, b, false));
+      let i = 0;
+      while (i < arr.length) {{
+        if (arr[i].is_dir) {{ i++; continue; }}
+        const pI = arr[i].rel.includes('/') ? arr[i].rel.slice(0, arr[i].rel.lastIndexOf('/')) : '';
+        let j = i + 1;
+        while (j < arr.length && !arr[j].is_dir) {{
+          const pJ = arr[j].rel.includes('/') ? arr[j].rel.slice(0, arr[j].rel.lastIndexOf('/')) : '';
+          if (pJ !== pI) break;
+          j++;
+        }}
+        if (j - i > 1) {{
+          const chunk = arr.slice(i, j).sort((a, b) => compareLocalFiles(a, b, rev));
+          for (let k = 0; k < chunk.length; k++) arr[i + k] = chunk[k];
+        }}
+        i = j;
+      }}
+      return arr;
+    }}
+    // No folders included: flat batch sort mixing directories.
+    return list.slice().sort((a, b) => compareLocalFiles(a, b, rev));
+  }}
   return list.slice().sort((a, b) => {{
-    if (recursive && sortBy === 'name') return preorderCompare(a, b) * rev;
-    if (a.is_dir !== b.is_dir) return (a.is_dir ? -1 : 1) * (sortOrder === 'desc' && sortBy === 'name' ? -1 : 1);
-    if (sortBy === 'size') return ((a.size - b.size) || a.rel.localeCompare(b.rel)) * rev;
-    if (sortBy === 'mtime') return (((a.mtime_ts || 0) - (b.mtime_ts || 0)) || a.rel.localeCompare(b.rel)) * rev;
-    return a.rel.toLowerCase().localeCompare(b.rel.toLowerCase()) * rev;
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    if (a.is_dir) return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * (sortBy === 'name' ? rev : 1);
+    return compareLocalFiles(a, b, rev);
   }});
 }}
 
@@ -2891,13 +3462,18 @@ function renderParentPrefix() {{
     const lblPills = labelMgr ? labelMgr.renderPillsHtml(cp) : '';
     const lblActs = labelMgr ? labelMgr.renderRowButtonsHtml(cp, cn) : '';
     const hideBtn = CAN_HIDE
-      ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(cp) + '" data-currently-hidden="' + (isHid ? '1' : '0') + '" title="' + (isHid ? 'Private — click to make public' : 'Make private (hide in MediaServe)') + '">' + (isHid ? '🔒' : '🔓') + '</button>'
+      ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(cp) + '" data-currently-hidden="' + (isHid ? '1' : '0') + '" title="' + (isHid ? 'Private — click to make public' : 'Make private (hide in MediaServe)') + '">' + (isHid ? SVG_LOCK : SVG_UNLOCK) + '</button>'
       : '';
     const hidBadge = isHid ? '<span class="hid-tag">🔒 Private</span>' : '';
     rowsBody.insertAdjacentHTML('beforeend',
       '<tr class="cur-folder-row' + (isHid ? ' is-hidden' : '') + '" data-current-folder="1" data-item-path="' + escHtml(cp) + '" data-is-dir="1">' +
-      '<td class="name"><div class="row-main"><span class="ico">📁</span><div class="name-col"><a href="' + escHtml(location.pathname) + '">' + escHtml(cn) + '/</a>' + hidBadge + lblPills + '</div></div></td>' +
+      '<td class="name"><div class="row-main"><span class="ico">' + SVG_FOLDER + '</span><div class="name-col"><div class="name-head"><a class="row-title" href="' + escHtml(location.pathname) + '">' + escHtml(cn) + '/</a>' + hidBadge + '</div>' + lblPills + '</div></div></td>' +
       '<td class="size">—</td><td class="mtime">—</td><td class="act"><span class="act-grp">' + lblActs + hideBtn + '</span></td></tr>'
+    );
+    gridEl.insertAdjacentHTML('beforeend',
+      '<div class="grid-dir-row cur-folder-row' + (isHid ? ' is-hidden' : '') + '" data-current-folder="1" data-item-path="' + escHtml(cp) + '" data-is-dir="1">' +
+      '<div class="row-main"><span class="ico">' + SVG_FOLDER + '</span><div class="name-col"><div class="name-head"><a class="row-title" href="' + escHtml(location.pathname) + '">' + escHtml(cn) + '/</a>' + hidBadge + '</div>' + lblPills + '</div></div>' +
+      '<span class="act-grp">' + lblActs + hideBtn + '</span></div>'
     );
   }}
 }}
@@ -2930,54 +3506,102 @@ function appendBatch() {{
     const gUrl = itemThumbUrl(it, thumbSize >= THUMB_HIRES_PX);
     const isVid = it.kind === 'video' || it.kind === 'legacy-video';
     const vBadge = isVid ? '<span class="vid-badge" aria-hidden="true">▶</span>' : '';
+    const itemIco = it.is_dir ? SVG_FOLDER : it.icon;
     const lead = tUrl
-      ? '<span class="thumb-box loading"><span class="fallback-ico">' + it.icon + '</span><img class="lazy-thumb" src="' + escHtml(tUrl) + '" alt="" loading="lazy" decoding="async">' + vBadge + '</span>'
-      : '<span class="ico">' + it.icon + '</span>';
+      ? '<span class="thumb-box loading"><span class="fallback-ico">' + itemIco + '</span><img class="lazy-thumb" src="' + escHtml(tUrl) + '" alt="" loading="lazy" decoding="async">' + vBadge + '</span>'
+      : '<span class="ico">' + itemIco + '</span>';
     const cardMedia = gUrl
-      ? '<div class="cthumb loading"><span class="fallback-ico">' + it.icon + '</span><img class="lazy-thumb" src="' + escHtml(gUrl) + '" alt="" loading="lazy" decoding="async">' + vBadge + '</div>'
-      : '<div class="cthumb is-icon">' + it.icon + '</div>';
-    const dl = it.is_dir ? '' : '<a class="dl" href="' + escHtml(rawHref) + '?download=1" title="Download">⬇</a>';
+      ? '<div class="cthumb loading"><span class="fallback-ico">' + itemIco + '</span><img class="lazy-thumb" src="' + escHtml(gUrl) + '" alt="" loading="lazy" decoding="async">' + vBadge + '</div>'
+      : '<div class="cthumb is-icon">' + itemIco + '</div>';
+    const dl = it.is_dir ? '' : '<a class="dl" href="' + escHtml(rawHref) + '?download=1" title="Download">' + SVG_DL + '</a>';
     const hideBtn = CAN_HIDE
-      ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(it.path) + '" data-currently-hidden="' + (it.is_hidden ? '1' : '0') + '" title="' + (it.is_hidden ? 'Private — click to make public' : 'Make private (hide in MediaServe)') + '">' + (it.is_hidden ? '🔒' : '🔓') + '</button>'
+      ? '<button type="button" class="hide-act" data-hide-path="' + escHtml(it.path) + '" data-currently-hidden="' + (it.is_hidden ? '1' : '0') + '" title="' + (it.is_hidden ? 'Private — click to make public' : 'Make private (hide in MediaServe)') + '">' + (it.is_hidden ? SVG_LOCK : SVG_UNLOCK) + '</button>'
       : '';
     const hidBadge = it.is_hidden ? '<span class="hid-tag">🔒 Private</span>' : '';
     let subSpan = '';
     const hasTopFolder = shouldShowCurDirRow();
-    let depth = hasTopFolder ? 1 : 0;
+    let rawDepth = hasTopFolder ? 1 : 0;
     if ((recursive || isRootSearchActive) && it.rel.includes('/')) {{
       const subDir = it.rel.slice(0, it.rel.lastIndexOf('/'));
-      depth = Math.min(6, subDir.split('/').length + (hasTopFolder ? 1 : 0));
-      const fullSubDir = it.path.slice(0, it.path.lastIndexOf('/'));
-      const subHref = PREFIX + encPath(fullSubDir.replace(/^\\//, '')) + '/';
-      subSpan = '<span class="rel-sub"><a href="' + escHtml(subHref) + '">' + escHtml(subDir) + '/</a></span>';
+      rawDepth = subDir.split('/').length + (hasTopFolder ? 1 : 0);
+      let displaySub = subDir;
+      let displayFullSub = it.path.slice(0, it.path.lastIndexOf('/'));
+      if (it.is_dir && it._compactNames && it._compactNames.length > 1) {{
+        // Strip the already-displayed compacted ancestor segments from the inline parent path
+        const parts = subDir.split('/');
+        const keepCount = parts.length - (it._compactNames.length - 1);
+        displaySub = keepCount > 0 ? parts.slice(0, keepCount).join('/') : '';
+        if (displaySub) {{
+          const fullParts = displayFullSub.split('/');
+          displayFullSub = fullParts.slice(0, fullParts.length - (it._compactNames.length - 1)).join('/');
+        }}
+      }}
+      if (displaySub) {{
+        const subHref = PREFIX + encPath(displayFullSub.replace(/^\\//, '')) + '/';
+        subSpan = '<span class="rel-sub"><a href="' + escHtml(subHref) + '">' + escHtml(displaySub) + '/</a></span>';
+      }}
     }}
+    const depth = Math.max(0, Math.min(6, rawDepth - (it._depthDelta || 0)));
     const rowCls = depth > 0 ? 'row-main nested' : 'row-main';
-    const rowStyle = depth > 0 ? ' style="margin-left:' + (depth * 1.1).toFixed(2) + 'rem"' : '';
+    const rowStyle = depth > 0 ? ' style="--depth:' + depth + '"' : '';
     const trCls = (it.is_hidden ? 'is-hidden' : '') + (selectedPath && it.path === selectedPath ? ' selected' : '');
     const trAttrCls = trCls.trim() ? ' class="' + trCls.trim() + '"' : '';
     const cardCls = it.is_hidden ? 'card is-hidden' : 'card';
-    const foldBtn = (recursive && it.is_dir)
-      ? '<button type="button" class="fold-btn" data-fold="' + escHtml(it.rel) + '" aria-expanded="' + (collapsedDirs.has(it.rel) ? 'false' : 'true') + '" title="' + (collapsedDirs.has(it.rel) ? 'Expand folder (→)' : 'Collapse folder (←)') + '">' + (collapsedDirs.has(it.rel) ? '▸' : '▾') + '</button>'
+    const isFolded = activeCollapsedSet().has(it.rel);
+    const foldSvg = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5L12.5 8L5 13.5Z" fill="currentColor"/></svg>';
+    const foldBtn = (canFoldItems() && it.is_dir)
+      ? '<button type="button" class="fold-btn" data-fold="' + escHtml(it.rel) + '" aria-expanded="' + (isFolded ? 'false' : 'true') + '" title="' + (isFolded ? 'Expand folder (→)' : 'Collapse folder (←)') + '">' + foldSvg + '</button>'
       : '';
     const lblPills = labelMgr ? labelMgr.renderPillsHtml(it.path) : '';
     const lblActs = labelMgr ? labelMgr.renderRowButtonsHtml(it.path, it.name) : '';
     const cardFav = (labelMgr && labelMgr.isFavorited(it.path)) ? '<span class="card-fav-badge" aria-hidden="true">★</span>' : '';
     const cardMediaWithFav = cardFav ? cardMedia.replace('</div>', cardFav + '</div>') : cardMedia;
+    const mobMetaParts = [];
+    if (!it.is_dir) {{
+      if (it.mtime) mobMetaParts.push(it.mtime);
+      mobMetaParts.push(fmtSize(it.size));
+    }}
+    const mobMetaHtml = mobMetaParts.length ? '<span class="mob-meta">' + escHtml(mobMetaParts.join(' · ')) + '</span>' : '';
+    const rowMetaWrap = (mobMetaHtml || lblPills) ? '<div class="row-meta-wrap">' + mobMetaHtml + lblPills + '</div>' : '';
+    const titleInner = (it.is_dir && it._compactNames && it._compactNames.length > 1)
+      ? it._compactNames.map(escHtml).join('<span class="dir-chain-sep"> / </span>') + '/'
+      : escHtml(it.name) + (it.is_dir ? '/' : '');
     rHtml.push(
-      '<tr' + trAttrCls + ' data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="' + (it.is_dir ? '1' : '0') + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div class="name-col"><a href="' + escHtml(href) + '"' + mAttr + '>' + escHtml(it.name) + (it.is_dir ? '/' : '') + '</a>' + hidBadge + subSpan + lblPills + '</div></div></td>' +
+      '<tr' + trAttrCls + ' data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="' + (it.is_dir ? '1' : '0') + '" data-name="' + escHtml(it.rel.toLowerCase()) + '"><td class="name"><div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a class="row-thumb" href="' + escHtml(href) + '"' + mAttr + '>' + lead + '</a><div class="name-col"><div class="name-head"><a class="row-title" href="' + escHtml(href) + '"' + mAttr + ' title="' + escHtml(it.rel) + '">' + titleInner + '</a>' + hidBadge + subSpan + '</div>' + rowMetaWrap + '</div></div></td>' +
       '<td class="size">' + (it.is_dir ? '—' : fmtSize(it.size)) + '</td><td class="mtime">' + escHtml(it.mtime) + '</td><td class="act"><span class="act-grp">' + lblActs + hideBtn + dl + '</span></td></tr>'
     );
-    cHtml.push(
-      '<a class="' + cardCls + '" data-item-path="' + escHtml(it.path) + '" data-name="' + escHtml(it.rel.toLowerCase()) + '" href="' + escHtml(href) + '"' + mAttr + ' title="' + escHtml(it.rel) + '">' +
-      cardMediaWithFav + '<span class="ctitle">' + escHtml(recursive ? it.rel : it.name) + (it.is_dir ? '/' : '') + hidBadge + '</span>' + lblPills + '</a>'
-    );
+    if (it.is_dir) {{
+      const gDirCls = 'grid-dir-row' + (it.is_hidden ? ' is-hidden' : '') + (selectedPath && it.path === selectedPath ? ' selected' : '');
+      cHtml.push(
+        '<div class="' + gDirCls + '" data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="1" data-name="' + escHtml(it.rel.toLowerCase()) + '">' +
+        '<div class="' + rowCls + '"' + rowStyle + '>' + foldBtn + '<a class="row-thumb" href="' + escHtml(href) + '">' + lead + '</a><div class="name-col"><div class="name-head"><a class="row-title" href="' + escHtml(href) + '" title="' + escHtml(it.rel) + '">' + titleInner + '</a>' + hidBadge + subSpan + '</div>' + lblPills + '</div></div>' +
+        '<span class="act-grp">' + lblActs + hideBtn + '</span></div>'
+      );
+    }} else {{
+      const cardSelCls = cardCls + (selectedPath && it.path === selectedPath ? ' selected' : '');
+      cHtml.push(
+        '<a class="' + cardSelCls + '" data-item-path="' + escHtml(it.path) + '" data-item-rel="' + escHtml(it.rel) + '" data-is-dir="0" data-name="' + escHtml(it.rel.toLowerCase()) + '" href="' + escHtml(href) + '"' + mAttr + ' title="' + escHtml(it.rel) + '">' +
+        cardMediaWithFav + '<span class="ctitle">' + escHtml(recursive ? it.rel : it.name) + hidBadge + '</span>' + lblPills + '</a>'
+      );
+    }}
   }}
   rowsBody.insertAdjacentHTML('beforeend', rHtml.join(''));
   gridEl.insertAdjacentHTML('beforeend', cHtml.join(''));
   bindThumbImages();
   rendered = end;
-  sentinel.hidden = rendered >= activeItems.length;
+  syncSentinel();
   updateSummary();
+}}
+
+function syncSentinel() {{
+  const hasMoreLocal = rendered < activeItems.length;
+  sentinel.hidden = !hasMoreLocal && !serverHasMore;
+  if (loadMoreBtn) {{
+    loadMoreBtn.disabled = serverPageLoading;
+    loadMoreBtn.textContent = serverPageLoading
+      ? 'Loading more…'
+      : (hasMoreLocal ? 'Load more' : 'Load next 2,000…');
+  }}
 }}
 
 function bindThumbImages() {{
@@ -3014,33 +3638,271 @@ function bindThumbImages() {{
 function updateSummary() {{
   const total = activeItems.length;
   const shownPart = rendered < total ? (' · Showing 1–' + rendered) : '';
-  const truncPart = isTruncated ? ' (first 2,000)' : '';
+  const truncPart = serverHasMore ? ' (+ more)' : '';
   const modePart = recursive ? ' · Recursive' : '';
-  summaryEl.textContent = total.toLocaleString() + ' item' + (total === 1 ? '' : 's') + shownPart + truncPart + modePart + ' · Read-only';
+  const sortPart = bgSortProgress
+    ? (' · Sorting… ' + bgSortProgress.done.toLocaleString() + '/' + bgSortProgress.total.toLocaleString())
+    : '';
+  summaryEl.textContent = total.toLocaleString() + ' item' + (total === 1 ? '' : 's') + shownPart + truncPart + modePart + sortPart + ' · Read-only';
 }}
 
 function isCollapsedDescendant(rel, visibleDirRels) {{
-  if (!recursive || !collapsedDirs.size) return false;
-  for (const d of collapsedDirs) {{
+  const cset = activeCollapsedSet();
+  if (!canFoldItems() || !cset.size) return false;
+  for (const d of cset) {{
     if (visibleDirRels && !visibleDirRels.has(d)) continue;
     if (rel.startsWith(d + '/')) return true;
   }}
   return false;
 }}
 
-function filterVisibleByCollapse() {{
-  if (isRootSearchActive || !collapsedDirs.size || !recursive) return rawItems;
-  const visibleDirRels = new Set();
+function compactFolderChains(visible) {{
+  if (!canFoldItems() || !(allTypes || selectedTypes.has('folders')) || visible.length < 2) return visible;
+  const cset = activeCollapsedSet();
+  const directFileCount = new Map();
+  const directSubdirs = new Map();
   for (const it of rawItems) {{
-    if (it.is_dir) visibleDirRels.add(it.rel);
+    if (!it.rel || !it.rel.includes('/')) continue;
+    const p = it.rel.slice(0, it.rel.lastIndexOf('/'));
+    if (it.is_dir) {{
+      let arr = directSubdirs.get(p);
+      if (!arr) {{ arr = []; directSubdirs.set(p, arr); }}
+      arr.push(it.rel);
+    }} else {{
+      directFileCount.set(p, (directFileCount.get(p) || 0) + 1);
+    }}
   }}
-  return rawItems.filter((it) => !isCollapsedDescendant(it.rel, visibleDirRels));
+  const canMergeIntoChild = (dirIt, nextIt) => {{
+    if (!dirIt || !dirIt.is_dir || !nextIt || !nextIt.is_dir) return false;
+    if (cset.has(dirIt.rel) || dirIt.is_hidden) return false;
+    if (dirIt.labels && dirIt.labels.length) return false;
+    if ((directFileCount.get(dirIt.rel) || 0) > 0) return false;
+    const subs = directSubdirs.get(dirIt.rel);
+    return Boolean(subs && subs.length === 1 && subs[0] === nextIt.rel);
+  }};
+  const mergedRels = new Set();
+  const out = [];
+  let i = 0;
+  while (i < visible.length) {{
+    const cur = visible[i];
+    if (cur.is_dir && i + 1 < visible.length && canMergeIntoChild(cur, visible[i + 1])) {{
+      const chainNames = [cur.name];
+      mergedRels.add(cur.rel);
+      let j = i + 1;
+      while (j + 1 < visible.length && canMergeIntoChild(visible[j], visible[j + 1])) {{
+        chainNames.push(visible[j].name);
+        mergedRels.add(visible[j].rel);
+        j++;
+      }}
+      const endDir = visible[j];
+      chainNames.push(endDir.name);
+      // Count merged ancestors strictly above endDir (including the ones we just merged)
+      let delta = 0;
+      let probe = endDir.rel;
+      while (probe.includes('/')) {{
+        probe = probe.slice(0, probe.lastIndexOf('/'));
+        if (mergedRels.has(probe)) delta++;
+      }}
+      out.push({{...endDir, _compactNames: chainNames, _depthDelta: delta}});
+      i = j + 1;
+      continue;
+    }}
+    if (mergedRels.size && cur.rel && cur.rel.includes('/')) {{
+      let delta = 0;
+      let probe = cur.rel;
+      while (probe.includes('/')) {{
+        probe = probe.slice(0, probe.lastIndexOf('/'));
+        if (mergedRels.has(probe)) delta++;
+      }}
+      out.push(delta > 0 ? {{...cur, _depthDelta: delta}} : cur);
+    }} else {{
+      out.push(cur);
+    }}
+    i++;
+  }}
+  return out;
+}}
+
+function filterVisibleByCollapse() {{
+  const cset = activeCollapsedSet();
+  let visible = rawItems;
+  if (canFoldItems() && cset.size) {{
+    const visibleDirRels = new Set();
+    for (const it of rawItems) {{
+      if (it.is_dir) visibleDirRels.add(it.rel);
+    }}
+    visible = rawItems.filter((it) => !isCollapsedDescendant(it.rel, visibleDirRels));
+  }}
+  return compactFolderChains(visible);
+}}
+
+function getFoldableDirRels() {{
+  if (!canFoldItems()) return [];
+  const out = [];
+  for (const it of rawItems) {{
+    if (it.is_dir && it.rel) out.push(it.rel);
+  }}
+  return out;
+}}
+
+function getTopLevelDirRels() {{
+  const dirs = getFoldableDirRels();
+  if (!dirs.length) return [];
+  const dirSet = new Set(dirs);
+  return dirs.filter((d) => {{
+    let p = d;
+    while (p.includes('/')) {{
+      p = p.slice(0, p.lastIndexOf('/'));
+      if (dirSet.has(p)) return false;
+    }}
+    return true;
+  }});
+}}
+
+function resolveCurrentFolderRel() {{
+  const dirs = getFoldableDirRels();
+  if (!dirs.length) return '';
+  const dirSet = new Set(dirs);
+  const findFolderForPath = (itemPath) => {{
+    const it = rawItems.find((x) => x.path === itemPath);
+    if (!it || !it.rel) return '';
+    if (it.is_dir && dirSet.has(it.rel)) return it.rel;
+    let p = it.rel;
+    while (p.includes('/')) {{
+      p = p.slice(0, p.lastIndexOf('/'));
+      if (dirSet.has(p)) return p;
+    }}
+    return '';
+  }};
+  // 1. Selected row if currently visible in viewport
+  if (selectedPath) {{
+    for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
+      if (tr.dataset.itemPath === selectedPath) {{
+        const r = tr.getBoundingClientRect();
+        if (r.bottom > 0 && r.top < window.innerHeight) {{
+          const rel = findFolderForPath(selectedPath);
+          if (rel) return rel;
+        }}
+        break;
+      }}
+    }}
+  }}
+  // 2. Topmost visible item(s) in viewport
+  const anchors = captureVisibleAnchors(8);
+  for (const p of anchors) {{
+    const rel = findFolderForPath(p);
+    if (rel) return rel;
+  }}
+  return '';
+}}
+
+function getFocusPlan(targetFolderRel) {{
+  const dirs = getFoldableDirRels();
+  if (!dirs.length || !targetFolderRel) return {{keepOpen: new Set(), others: []}};
+  const dirSet = new Set(dirs);
+  const keepOpen = new Set();
+  let p = targetFolderRel;
+  while (p) {{
+    if (dirSet.has(p)) keepOpen.add(p);
+    p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+  }}
+  // Collapse only top-level peers and sibling folders along the keepOpen ancestor chain
+  // so nested subfolders inside those peers preserve their own open/closed states.
+  const others = [];
+  for (const d of dirs) {{
+    if (keepOpen.has(d)) continue;
+    if (d.startsWith(targetFolderRel + '/')) continue;
+    let nearestAnc = '';
+    let probe = d;
+    while (probe.includes('/')) {{
+      probe = probe.slice(0, probe.lastIndexOf('/'));
+      if (dirSet.has(probe)) {{ nearestAnc = probe; break; }}
+    }}
+    if (!nearestAnc || keepOpen.has(nearestAnc)) {{
+      others.push(d);
+    }}
+  }}
+  return {{keepOpen, others}};
+}}
+
+function syncFoldAllBtn() {{
+  const topDirs = getTopLevelDirRels();
+  const showTop = topDirs.length > 0;
+  if (foldAllBtn) {{
+    foldAllBtn.hidden = !showTop;
+    if (showTop) {{
+      const cset = activeCollapsedSet();
+      const allTopCollapsed = topDirs.every((d) => cset.has(d));
+      foldAllBtn.setAttribute('aria-pressed', String(allTopCollapsed));
+      foldAllBtn.innerHTML = allTopCollapsed ? SVG_FOLD_EXPAND : SVG_FOLD_COLLAPSE;
+      foldAllBtn.title = allTopCollapsed ? 'Expand top folders' : 'Collapse top folders';
+      foldAllBtn.setAttribute('aria-label', allTopCollapsed ? 'Expand top folders' : 'Collapse top folders');
+    }}
+  }}
+}}
+
+function toggleFoldAll() {{
+  const topDirs = getTopLevelDirRels();
+  if (!topDirs.length) return;
+  const cset = activeCollapsedSet();
+  const allTopCollapsed = topDirs.every((d) => cset.has(d));
+  const anchors = captureVisibleAnchors();
+  let needsRefetch = false;
+  if (allTopCollapsed) {{
+    for (const d of topDirs) {{
+      cset.delete(d);
+      if (!rawItems.some((it) => it.rel.startsWith(d + '/'))) needsRefetch = true;
+    }}
+  }} else {{
+    for (const d of topDirs) cset.add(d);
+    if (serverHasMore) needsRefetch = true;
+  }}
+  // Temporary only: do not persist to localStorage and do not change display mode.
+  applyCollapseFilter();
+  if (anchors && anchors.length) scrollToFirstMatchingAnchor(anchors, false);
+  if (needsRefetch && recursiveCatalog === null) {{
+    refreshList(true, false);
+  }}
+}}
+
+function ensureEnclosingFoldersForSearch(items) {{
+  if (!isRootSearchActive || !(allTypes || selectedTypes.has('folders')) || !items.length) return items;
+  const existingDirs = new Set();
+  for (const it of items) {{
+    if (it.is_dir && it.rel) existingDirs.add(it.rel);
+  }}
+  const added = [];
+  for (const it of items) {{
+    if (it.is_dir || !it.rel || !it.rel.includes('/')) continue;
+    const parentRel = it.rel.slice(0, it.rel.lastIndexOf('/'));
+    if (!parentRel || existingDirs.has(parentRel)) continue;
+    existingDirs.add(parentRel);
+    const parentPath = it.path.includes('/') ? (it.path.slice(0, it.path.lastIndexOf('/')) || '/') : ('/' + parentRel);
+    const parentName = parentRel.includes('/') ? parentRel.slice(parentRel.lastIndexOf('/') + 1) : parentRel;
+    added.push({{
+      name: parentName,
+      path: parentPath,
+      rel: parentRel,
+      is_dir: true,
+      kind: 'dir',
+      icon: '📁',
+      size: 0,
+      mtime: '',
+      mtime_ts: 0,
+      mtime_ns: 0,
+      has_thumb: false,
+      is_hidden: false,
+      _enclosing: true,
+    }});
+  }}
+  return added.length ? items.concat(added) : items;
 }}
 
 function applyCollapseFilter() {{
   activeItems = filterVisibleByCollapse();
   rendered = 0;
   appendBatch();
+  syncFoldAllBtn();
 }}
 
 function parseFilterQuery(raw) {{
@@ -3071,7 +3933,7 @@ function captureVisibleAnchors(limit = 10) {{
   return anchors;
 }}
 
-function scrollToFirstMatchingAnchor(anchors) {{
+function scrollToFirstMatchingAnchor(anchors, allowUncollapse = true) {{
   if (!anchors || !anchors.length) return;
   let matchIdx = -1;
   let matchPath = '';
@@ -3081,7 +3943,7 @@ function scrollToFirstMatchingAnchor(anchors) {{
     if (idx >= 0) {{ matchIdx = idx; matchPath = p; break; }}
   }}
   // 2. If hidden inside a collapsed folder, uncollapse ONLY its containing ancestor folder(s)
-  if (matchIdx < 0 && recursive && !isRootSearchActive && collapsedDirs.size) {{
+  if (allowUncollapse && matchIdx < 0 && recursive && !isRootSearchActive && collapsedDirs.size) {{
     for (const p of anchors) {{
       const rawIt = rawItems.find((it) => it.path === p);
       if (rawIt) {{
@@ -3089,6 +3951,7 @@ function scrollToFirstMatchingAnchor(anchors) {{
         for (const d of [...collapsedDirs]) {{
           if (rawIt.rel.startsWith(d + '/')) {{
             collapsedDirs.delete(d);
+            persistedCollapsedDirs.delete(d);
             changed = true;
           }}
         }}
@@ -3137,8 +4000,52 @@ function scrollToFirstMatchingAnchor(anchors) {{
   }}
 }}
 
-async function refreshList(preserveAnchor = false) {{
-  const anchors = preserveAnchor ? captureVisibleAnchors() : null;
+function restorePinnedRow(pinAnchor) {{
+  if (!pinAnchor || !pinAnchor.path) return false;
+  const idx = activeItems.findIndex((it) => it.path === pinAnchor.path);
+  if (idx < 0) return false;
+  const targetRendered = Math.min(activeItems.length, idx + BATCH);
+  while (rendered < targetRendered) appendBatch();
+  for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
+    if (tr.dataset.itemPath === pinAnchor.path) {{
+      if (typeof pinAnchor.top === 'number') {{
+        const afterTop = tr.getBoundingClientRect().top;
+        window.scrollTo({{top: Math.max(0, window.scrollY + (afterTop - pinAnchor.top)), behavior: 'instant'}});
+      }}
+      selectRowByPath(pinAnchor.path, false);
+      return true;
+    }}
+  }}
+  return false;
+}}
+
+function insertSchematicExpandRows(folderTr, childDepth) {{
+  if (!folderTr || !folderTr.parentNode) return;
+  for (const old of rowsBody.querySelectorAll('tr.skel-row')) old.remove();
+  const d = Math.min(6, Math.max(1, childDepth || 1));
+  const widths = ['58%', '44%', '66%'];
+  const frag = document.createDocumentFragment();
+  for (const w of widths) {{
+    const sk = document.createElement('tr');
+    sk.className = 'skel-row';
+    sk.innerHTML =
+      '<td class="name"><div class="row-main nested" style="--depth:' + d + '">' +
+      '<span class="skel-thumb"></span>' +
+      '<div class="skel-bars"><span class="skel-bar" style="width:' + w + '"></span><span class="skel-bar" style="width:32%;height:.55rem"></span></div>' +
+      '</div></td><td class="size">—</td><td class="mtime">…</td><td class="act"></td>';
+    frag.appendChild(sk);
+  }}
+  folderTr.after(frag);
+}}
+
+async function refreshList(preserveAnchor = false, allowUncollapse = true, pinAnchor = null) {{
+  if (sortPollTimer) {{ clearTimeout(sortPollTimer); sortPollTimer = null; }}
+  bgSortProgress = null;
+  serverHasMore = false;
+  serverNextOffset = 0;
+  serverPageLoading = false;
+  lastSearchBaseUrl = '';
+  const anchors = (preserveAnchor && !pinAnchor) ? captureVisibleAnchors() : null;
   syncToolbar();
   const q = filter.value.trim();
   const qAst = labelMgr ? labelMgr.parseSearchQuery(q) : null;
@@ -3147,6 +4054,11 @@ async function refreshList(preserveAnchor = false) {{
   const lblMode = labelMgr ? labelMgr.getLabelMode() : 'all';
   // Searches and label filters ALWAYS run across the entire root ('/')
   const hasSearchOrLabel = Boolean(q || activeLbls.length > 0);
+  const nextFilterKey = hasSearchOrLabel ? JSON.stringify([q, activeLbls, lblMode]) : '';
+  if (nextFilterKey !== lastFilterKey) {{
+    filterCollapsedDirs.clear();
+    lastFilterKey = nextFilterKey;
+  }}
   isRootSearchActive = hasSearchOrLabel;
   const canUseLocal = hasSearchOrLabel
     ? (CUR_DIR === '/' && recursive && recursiveCatalog !== null)
@@ -3167,7 +4079,7 @@ async function refreshList(preserveAnchor = false) {{
       }}
       return true;
     }});
-    rawItems = sortList(filtered);
+    rawItems = sortList(ensureEnclosingFoldersForSearch(filtered));
     applyCollapseFilter();
     if (preserveAnchor && anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
     return;
@@ -3190,7 +4102,17 @@ async function refreshList(preserveAnchor = false) {{
       for (const lid of activeLbls) url += '&label=' + encodeURIComponent(lid);
       url += '&label_mode=' + encodeURIComponent(lblMode);
     }}
-    const resp = await fetch(url, {{signal: recAbort.signal, cache: 'no-store'}});
+    const csetForQuery = activeCollapsedSet();
+    const sentCollapsed = (allTypes || selectedTypes.has('folders')) && csetForQuery.size > 0;
+    if (sentCollapsed) {{
+      let cCount = 0;
+      for (const d of csetForQuery) {{
+        url += '&collapsed=' + encodeURIComponent(d);
+        if (++cCount >= 150) break;
+      }}
+    }}
+    lastSearchBaseUrl = url;
+    const resp = await fetch(url + '&offset=0&limit=2000', {{signal: recAbort.signal, cache: 'no-store'}});
     if (resp.status === 401) {{ location.reload(); return; }}
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
@@ -3199,41 +4121,92 @@ async function refreshList(preserveAnchor = false) {{
       setTimeout(() => refreshList(preserveAnchor), 1500);
       return;
     }}
-    isTruncated = Boolean(data.truncated);
-    rawItems = data.results || [];
-    if (isUnfiltered && !isTruncated && rawItems.length > 0) {{
+    serverHasMore = Boolean(data.has_more ?? data.truncated);
+    serverNextOffset = Number(data.next_offset || (data.results || []).length);
+    isTruncated = serverHasMore;
+    bgSortProgress = data.sorting ? {{done: Number(data.sort_done || 0), total: Number(data.sort_total || 0)}} : null;
+    const serverItems = data.results || [];
+    const withEnclosing = ensureEnclosingFoldersForSearch(serverItems);
+    rawItems = withEnclosing !== serverItems ? sortList(withEnclosing) : serverItems;
+    if (isUnfiltered && !serverHasMore && !sentCollapsed && !data.sorting && rawItems.length > 0) {{
       recursiveCatalog = rawItems.slice();
     }}
     if (labelMgr) labelMgr.registerItemsFinderTags(rawItems);
     applyCollapseFilter();
-    if (preserveAnchor && anchors && anchors.length) scrollToFirstMatchingAnchor(anchors);
+    if (pinAnchor) {{
+      restorePinnedRow(pinAnchor);
+    }} else if (preserveAnchor && anchors && anchors.length) {{
+      scrollToFirstMatchingAnchor(anchors, allowUncollapse);
+    }}
+    if (data.sorting) {{
+      sortPollTimer = setTimeout(() => refreshList(true, false), 2500);
+    }}
   }} catch (err) {{
     if (err.name !== 'AbortError') summaryEl.textContent = 'Could not scan subfolders.';
   }}
 }}
 
+async function loadNextServerPage() {{
+  if (!serverHasMore || serverPageLoading || !lastSearchBaseUrl || bgSortProgress) return;
+  serverPageLoading = true;
+  syncSentinel();
+  const signal = recAbort ? recAbort.signal : undefined;
+  try {{
+    const url = lastSearchBaseUrl + '&offset=' + encodeURIComponent(String(serverNextOffset)) + '&limit=2000';
+    const resp = await fetch(url, {{signal, cache: 'no-store'}});
+    if (resp.status === 401) {{ location.reload(); return; }}
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    const pageItems = data.results || [];
+    serverHasMore = Boolean(data.has_more ?? data.truncated);
+    serverNextOffset = Number(data.next_offset || (serverNextOffset + pageItems.length));
+    isTruncated = serverHasMore;
+    if (pageItems.length) {{
+      const seenPaths = new Set(rawItems.map((it) => it.path));
+      const fresh = pageItems.filter((it) => !seenPaths.has(it.path));
+      if (fresh.length) {{
+        const withEnclosing = ensureEnclosingFoldersForSearch(fresh);
+        const toAdd = withEnclosing.filter((it) => !seenPaths.has(it.path));
+        if (labelMgr) labelMgr.registerItemsFinderTags(toAdd);
+        rawItems = rawItems.concat(toAdd);
+        activeItems = filterVisibleByCollapse();
+        appendBatch();
+        syncFoldAllBtn();
+      }}
+    }}
+  }} catch (err) {{
+    if (err.name !== 'AbortError') serverHasMore = false;
+  }} finally {{
+    serverPageLoading = false;
+    syncSentinel();
+    updateSummary();
+  }}
+}}
+
 if (typeof IntersectionObserver === 'function') {{
   const io = new IntersectionObserver((entries) => {{
-    if (entries.some((e) => e.isIntersecting) && rendered < activeItems.length) appendBatch();
+    if (!entries.some((e) => e.isIntersecting)) return;
+    if (rendered < activeItems.length) appendBatch();
+    else if (serverHasMore && !serverPageLoading) loadNextServerPage();
   }}, {{rootMargin: '600px 0px'}});
   io.observe(sentinel);
 }}
-loadMoreBtn.addEventListener('click', appendBatch);
+loadMoreBtn.addEventListener('click', () => {{
+  if (rendered < activeItems.length) appendBatch();
+  else if (serverHasMore && !serverPageLoading) loadNextServerPage();
+}});
 
-vList.addEventListener('click', () => {{
-  const anchors = captureVisibleAnchors();
-  viewMode = 'list';
-  try {{ localStorage.setItem(LS_PREFIX + 'view', 'list'); }} catch {{}}
-  syncToolbar();
-  scrollToFirstMatchingAnchor(anchors);
-}});
-vGrid.addEventListener('click', () => {{
-  const anchors = captureVisibleAnchors();
-  viewMode = 'grid';
-  try {{ localStorage.setItem(LS_PREFIX + 'view', 'grid'); }} catch {{}}
-  syncToolbar();
-  scrollToFirstMatchingAnchor(anchors);
-}});
+if (viewToggleBtn) {{
+  viewToggleBtn.addEventListener('click', () => {{
+    suppressNavHideUntil = Date.now() + 900;
+    if (topChrome) topChrome.classList.remove('nav-hidden');
+    const anchors = captureVisibleAnchors();
+    viewMode = viewMode === 'grid' ? 'list' : 'grid';
+    try {{ localStorage.setItem(LS_PREFIX + 'view', viewMode); }} catch {{}}
+    syncToolbar();
+    scrollToFirstMatchingAnchor(anchors);
+  }});
+}}
 if (thumbRange) thumbRange.addEventListener('input', () => {{
   const v = Number(thumbRange.value);
   if (viewMode === 'grid') applyThumbSize(v, true);
@@ -3257,6 +4230,7 @@ if (hiddenOnlyBtn) hiddenOnlyBtn.addEventListener('click', () => {{
   try {{ localStorage.setItem(LS_PREFIX + 'hiddenOnly', hiddenOnly ? '1' : '0'); }} catch {{}}
   refreshList(true);
 }});
+if (foldAllBtn) foldAllBtn.addEventListener('click', toggleFoldAll);
 for (const b of typeButtons) {{
   b.addEventListener('click', () => {{
     const t = b.dataset.type;
@@ -3278,12 +4252,31 @@ for (const b of typeButtons) {{
     refreshList(true);
   }});
 }}
+let lastDateSortClickAt = 0;
 for (const b of sortButtons) {{
   b.addEventListener('click', () => {{
     const col = b.dataset.sort;
-    sortOrder = (sortBy === col && sortOrder === 'asc') ? 'desc' : 'asc';
-    sortBy = col;
-    try {{ localStorage.setItem(LS_PREFIX + 'sort', JSON.stringify({{by: sortBy, order: sortOrder}})); }} catch {{}}
+    if (col === 'date' || col === 'mtime') {{
+      const now = Date.now();
+      const quick = (now - lastDateSortClickAt) < 2600;
+      lastDateSortClickAt = now;
+      if (sortBy !== 'mtime' && sortBy !== 'ctime') {{
+        sortBy = 'mtime';
+        sortOrder = 'desc';
+      }} else if (quick) {{
+        if (sortBy === 'mtime' && sortOrder === 'desc') {{ sortOrder = 'asc'; }}
+        else if (sortBy === 'mtime' && sortOrder === 'asc') {{ sortBy = 'ctime'; sortOrder = 'desc'; }}
+        else if (sortBy === 'ctime' && sortOrder === 'desc') {{ sortOrder = 'asc'; }}
+        else {{ sortBy = 'mtime'; sortOrder = 'desc'; }}
+      }} else {{
+        sortOrder = sortOrder === 'desc' ? 'asc' : 'desc';
+      }}
+    }} else {{
+      lastDateSortClickAt = 0;
+      sortOrder = (sortBy === col && sortOrder === 'asc') ? 'desc' : 'asc';
+      sortBy = col;
+    }}
+    try {{ localStorage.setItem(LS_PREFIX + 'sort:' + CUR_DIR, JSON.stringify({{by: sortBy, order: sortOrder}})); }} catch {{}}
     refreshList(true);
   }});
 }}
@@ -3381,6 +4374,7 @@ if (typeof window.createMediaServeLabels === 'function') {{
 
 // Sticky auto-hiding gallery header (headroom pattern)
 let lastGalleryScrollY = window.scrollY;
+let suppressNavHideUntil = 0;
 if (topChrome) {{
   topChrome.addEventListener('focusin', () => topChrome.classList.remove('nav-hidden'));
   window.addEventListener('pointermove', (e) => {{
@@ -3393,7 +4387,8 @@ if (topChrome) {{
     const y = Math.max(0, window.scrollY);
     topChrome.classList.toggle('stuck', y > 12);
     const activeInside = document.activeElement && topChrome.contains(document.activeElement);
-    if (y < 80 || activeInside) {{
+    const toolsOpen = topChrome.classList.contains('mob-tools-open');
+    if (y < 80 || activeInside || toolsOpen || Date.now() < suppressNavHideUntil) {{
       topChrome.classList.remove('nav-hidden');
     }} else if (y > lastGalleryScrollY + 14) {{
       topChrome.classList.add('nav-hidden');
@@ -3534,7 +4529,8 @@ function syncModeUi() {{
   const isZoom = lbMode === 'zoom';
   lb.classList.toggle('slideshow-active', playing);
   lbSlide.setAttribute('aria-pressed', String(playing));
-  lbSlide.textContent = playing ? '⏸ Pause' : '▶ Slide';
+  lbSlide.innerHTML = playing ? SVG_PAUSE : SVG_PLAY;
+  lbSlide.title = playing ? 'Pause slideshow (Space)' : 'Start slideshow (Space)';
   lbSlide.title = (playing ? 'Pause slideshow' : 'Start slideshow') + ' (' + slideSec + 's · Space or double-tap)';
   if (lbSlideSec) lbSlideSec.value = String(slideSec);
   if (!lbVid.hidden) {{
@@ -3627,15 +4623,17 @@ function saveGalleryScroll() {{
     localStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify({{path: anchorPath, selectedPath, y}}));
   }} catch {{}}
 }}
-function selectRowByPath(itemPath, scrollIntoView = false) {{
+function selectRowByPath(itemPath, scrollIntoView = false, smooth = false, targetViewportTop = null) {{
   selectedPath = itemPath || '';
   for (const prev of rowsBody.querySelectorAll('tr.selected')) prev.classList.remove('selected');
+  for (const prev of gridEl.querySelectorAll('.selected')) prev.classList.remove('selected');
   if (!selectedPath) {{ saveGalleryScroll(); return null; }}
   const idx = activeItems.findIndex((it) => it.path === selectedPath);
   while (idx >= rendered && rendered < activeItems.length) appendBatch();
+  const container = viewMode === 'grid' ? gridEl : rowsBody;
   let match = null;
-  for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
-    if (tr.dataset.itemPath === selectedPath) {{ match = tr; break; }}
+  for (const el of container.querySelectorAll('[data-item-path]')) {{
+    if (el.dataset.itemPath === selectedPath) {{ match = el; break; }}
   }}
   if (match) {{
     match.classList.add('selected');
@@ -3648,14 +4646,19 @@ function selectRowByPath(itemPath, scrollIntoView = false) {{
         : 12;
       const upTopPad = Math.max(curTopPad, fullChromeH + 12);
       const bottomPad = window.innerHeight - 16;
-      if (r.top < curTopPad) {{
-        window.scrollTo({{top: Math.max(0, window.scrollY + r.top - upTopPad), behavior: 'instant'}});
+      const behavior = smooth ? 'smooth' : 'instant';
+      if (targetViewportTop !== null && Number.isFinite(targetViewportTop)) {{
+        const desiredTop = Math.max(upTopPad, Math.min(window.innerHeight - Math.max(44, r.height) - 16, targetViewportTop));
+        window.scrollTo({{top: Math.max(0, window.scrollY + r.top - desiredTop), behavior}});
+      }} else if (r.top < curTopPad) {{
+        window.scrollTo({{top: Math.max(0, window.scrollY + r.top - upTopPad), behavior}});
       }} else if (r.bottom > bottomPad) {{
-        window.scrollTo({{top: Math.max(0, window.scrollY + r.bottom - bottomPad), behavior: 'instant'}});
+        window.scrollTo({{top: Math.max(0, window.scrollY + r.bottom - bottomPad), behavior}});
       }}
     }}
   }}
   saveGalleryScroll();
+  syncFoldAllBtn();
   return match;
 }}
 function navigateInApp(url) {{
@@ -3666,7 +4669,7 @@ function navigateInApp(url) {{
 window.addEventListener('scroll', () => {{
   if (!lb.hidden) return;
   clearTimeout(scrollSaveTimer);
-  scrollSaveTimer = setTimeout(saveGalleryScroll, 240);
+  scrollSaveTimer = setTimeout(() => {{ saveGalleryScroll(); syncFoldAllBtn(); }}, 240);
 }}, {{passive: true}});
 window.addEventListener('pagehide', saveGalleryScroll);
 
@@ -3835,7 +4838,7 @@ function syncLbLabelsUi() {{
     const fav = labelMgr.isFavorited(item.relpath);
     const dirFav = labelMgr.isDirectlyFavorited(item.relpath);
     lbFav.setAttribute('aria-pressed', String(fav));
-    lbFav.textContent = fav ? '★' : '☆';
+    lbFav.innerHTML = fav ? SVG_STAR_ON : SVG_STAR_OFF;
     lbFav.title = dirFav ? 'Remove from Favorites (S)' : (fav ? 'Favorited via parent folder · click to favorite directly (S)' : 'Add to Favorites (S)');
   }}
   if (lbPills) {{
@@ -4358,8 +5361,11 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false, preloade
   lbTitle.textContent = item.title;
   lbCount.textContent = (lbIdx + 1) + ' / ' + lbItems.length;
   syncLbLabelsUi();
-  lbRaw.href = item.raw;
-  lbDl.href = item.raw + '?download=1';
+  if (lbRaw) lbRaw.href = item.raw;
+  if (lbDl) {{
+    lbDl.href = item.raw + '?download=1';
+    lbDl.dataset.filename = (item.title || '').split('/').pop() || '';
+  }}
   if (!lb.hidden) syncLbUrl(item, false);
   lbPrev.disabled = lbItems.length < 2;
   lbNext.disabled = lbItems.length < 2;
@@ -4455,7 +5461,7 @@ async function showLb(idx, fromSlide = false, instantFromTrack = false, preloade
 }}
 
 function openLb(rawHref, opts = {{}}) {{
-  lbItemsOrdered = collectVisibleMedia();
+  lbItemsOrdered = (opts && Array.isArray(opts.customItems)) ? opts.customItems.slice() : collectVisibleMedia();
   const orderedIdx = lbItemsOrdered.findIndex((x) => x.raw === rawHref);
   if (orderedIdx < 0) return;
   lbItems = lbShuffleOn ? buildShuffledItems(lbItemsOrdered, rawHref) : lbItemsOrdered.slice();
@@ -4472,7 +5478,9 @@ function openLb(rawHref, opts = {{}}) {{
     syncLbUrl(lbItems[idx], true);
   }}
   showLb(idx);
-  if (isIosOrIpadOs() && lbItems[idx].kind === 'image') {{
+  if (opts && opts.autoSlide && lbMode !== 'slide') {{
+    toggleSlide();
+  }} else if (isIosOrIpadOs() && lbItems[idx].kind === 'image') {{
     if (!opts.fromUrl) enterLbFullscreen();
     hideLbChrome();
   }} else {{
@@ -4581,13 +5589,21 @@ refreshList().then(() => {{
 
 const _isStandalonePwa = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
 document.addEventListener('click', (event) => {{
+  if (Date.now() < suppressSwipeClickUntil) {{
+    event.preventDefault();
+    return;
+  }}
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const a = event.target instanceof Element ? event.target.closest('a[href]') : null;
   if (!a) return;
   if (a.dataset.media) {{
     event.preventDefault();
     const tr = a.closest('tr[data-item-path]');
-    if (tr) selectRowByPath(tr.dataset.itemPath, false);
+    if (tr) {{
+      selectRowByPath(tr.dataset.itemPath, false);
+      // On desktop (fine pointer) in List view, single-click selects; double-click or Enter opens.
+      if (viewMode === 'list' && !window.matchMedia('(pointer:coarse)').matches) return;
+    }}
     openLb(a.dataset.raw);
     return;
   }}
@@ -4613,6 +5629,16 @@ lbZin.addEventListener('click', (e) => {{ e.stopPropagation(); stepZoom(1); }});
 lbSlide.addEventListener('click', (e) => {{ e.stopPropagation(); toggleSlide(); }});
 if (lbShuffle) lbShuffle.addEventListener('click', (e) => {{ e.stopPropagation(); toggleShuffle(); lbShuffle.blur(); }});
 if (lbFav) lbFav.addEventListener('click', (e) => {{ e.stopPropagation(); toggleCurrentLbFav(); lbFav.blur(); }});
+const lbBarHandle = document.getElementById('lb-bar-handle');
+if (lbBarHandle) {{
+  let bhY = 0;
+  let bhDragged = false;
+  lbBarHandle.addEventListener('pointerdown', (e) => {{ e.stopPropagation(); bhY = e.clientY; bhDragged = false; }});
+  lbBarHandle.addEventListener('pointermove', (e) => {{
+    if (bhY && e.clientY - bhY > 18) {{ bhDragged = true; bhY = 0; hideLbChrome(); }}
+  }});
+  lbBarHandle.addEventListener('click', (e) => {{ e.stopPropagation(); if (!bhDragged) hideLbChrome(); bhY = 0; }});
+}}
 if (lbLbl) lbLbl.addEventListener('click', (e) => {{ e.stopPropagation(); toggleLbLabelPop(); lbLbl.blur(); }});
 if (lbLblPopClose) lbLblPopClose.addEventListener('click', (e) => {{ e.stopPropagation(); closeLbLabelPop(); }});
 if (lbLblPop) {{
@@ -5200,10 +6226,13 @@ function openRowElement(tr) {{
 let suppressHoverSelectUntil = 0;
 function toggleFolderCollapse(rel, anchorPath = '') {{
   if (!rel) return;
+  let folderTr = null;
   let beforeTop = null;
+  const container = viewMode === 'grid' ? gridEl : rowsBody;
   if (anchorPath) {{
-    for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
+    for (const tr of container.querySelectorAll('[data-item-path]')) {{
       if (tr.dataset.itemPath === anchorPath) {{
+        folderTr = tr;
         beforeTop = tr.getBoundingClientRect().top;
         break;
       }}
@@ -5213,10 +6242,34 @@ function toggleFolderCollapse(rel, anchorPath = '') {{
   const prevRendered = rendered;
   const prevMinH = rowsBody.offsetHeight;
   suppressHoverSelectUntil = Date.now() + 350;
-  if (collapsedDirs.has(rel)) collapsedDirs.delete(rel);
-  else collapsedDirs.add(rel);
-  saveCollapsedDirs();
-  // Lock min-height briefly so clearing rowsBody never causes the browser to clamp scrollY
+  const cset = activeCollapsedSet();
+  const nowCollapsed = !cset.has(rel);
+  if (nowCollapsed) cset.add(rel);
+  else cset.delete(rel);
+  // Immediately animate the triangle on the live DOM row
+  if (folderTr) {{
+    const fbtn = folderTr.querySelector('button.fold-btn');
+    if (fbtn) fbtn.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
+  }}
+  if (!isRootSearchActive) {{
+    if (nowCollapsed) persistedCollapsedDirs.add(rel);
+    else persistedCollapsedDirs.delete(rel);
+    saveCollapsedDirs();
+  }}
+  const needsExpandFetch = recursiveCatalog === null && !nowCollapsed && !rawItems.some((it) => it.rel.startsWith(rel + '/'));
+  const needsCollapseFetch = recursiveCatalog === null && nowCollapsed && serverHasMore;
+  const pin = anchorPath ? {{path: anchorPath, top: beforeTop}} : null;
+  if (needsExpandFetch) {{
+    // Show schematic shimmer rows immediately below the expanded folder while fetching real children
+    if (folderTr) {{
+      const curDepth = Number((folderTr.querySelector('.row-main')?.style.getPropertyValue('--depth')) || '0');
+      insertSchematicExpandRows(folderTr, curDepth + 1);
+    }}
+    syncFoldAllBtn();
+    refreshList(true, false, pin);
+    return;
+  }}
+  // Immediately update/collapse locally in DOM so there is zero waiting
   if (prevMinH > 0) rowsBody.style.minHeight = prevMinH + 'px';
   activeItems = filterVisibleByCollapse();
   const idx = anchorPath ? activeItems.findIndex((it) => it.path === anchorPath) : -1;
@@ -5224,21 +6277,18 @@ function toggleFolderCollapse(rel, anchorPath = '') {{
   rendered = 0;
   while (rendered < targetRendered) appendBatch();
   if (rendered === 0) appendBatch();
-  if (anchorPath && beforeTop !== null) {{
-    for (const tr of rowsBody.querySelectorAll('tr[data-item-path]')) {{
-      if (tr.dataset.itemPath === anchorPath) {{
-        const afterTop = tr.getBoundingClientRect().top;
-        const nextY = Math.max(0, window.scrollY + (afterTop - beforeTop));
-        window.scrollTo({{top: nextY, behavior: 'instant'}});
-        break;
-      }}
-    }}
+  if (pin) {{
+    restorePinnedRow(pin);
   }} else {{
     window.scrollTo({{top: prevScrollY, behavior: 'instant'}});
+    if (selectedPath) selectRowByPath(selectedPath, false);
   }}
   requestAnimationFrame(() => {{ rowsBody.style.minHeight = ''; }});
-  if (anchorPath) selectRowByPath(anchorPath, false);
-  else if (selectedPath) selectRowByPath(selectedPath, false);
+  syncFoldAllBtn();
+  // If collapsing exposed room for more server pages, quietly refresh pinned to this exact folder
+  if (needsCollapseFetch) {{
+    refreshList(true, false, pin);
+  }}
 }}
 
 const shortcutsBtn = document.getElementById('shortcuts-btn');
@@ -5301,8 +6351,8 @@ document.addEventListener('keydown', (e) => {{
         if (!curItem) return;
         e.preventDefault();
         suppressHoverSelectUntil = Date.now() + 450;
-        if (recursive && curItem.is_dir) {{
-          if (collapsedDirs.has(curItem.rel)) {{
+        if (canFoldItems() && curItem.is_dir) {{
+          if (activeCollapsedSet().has(curItem.rel)) {{
             toggleFolderCollapse(curItem.rel, curItem.path);
           }} else if (curIdx + 1 < activeItems.length && activeItems[curIdx + 1].rel.startsWith(curItem.rel + '/')) {{
             selectRowByPath(activeItems[curIdx + 1].path, true);
@@ -5317,8 +6367,8 @@ document.addEventListener('keydown', (e) => {{
       if (e.key === 'ArrowLeft') {{
         e.preventDefault();
         suppressHoverSelectUntil = Date.now() + 450;
-        if (recursive && curItem) {{
-          if (curItem.is_dir && !collapsedDirs.has(curItem.rel)) {{
+        if (canFoldItems() && curItem) {{
+          if (curItem.is_dir && !activeCollapsedSet().has(curItem.rel)) {{
             toggleFolderCollapse(curItem.rel, curItem.path);
             return;
           }}
@@ -5379,6 +6429,11 @@ document.addEventListener('keydown', (e) => {{
   }}
 }});
 gridEl.addEventListener('click', (e) => {{
+  if (Date.now() < suppressSwipeClickUntil) {{
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }}
   const unlblBtn = e.target instanceof Element ? e.target.closest('button[data-unlabel-id]') : null;
   if (unlblBtn && labelMgr) {{
     e.preventDefault();
@@ -5391,6 +6446,58 @@ gridEl.addEventListener('click', (e) => {{
     e.preventDefault();
     e.stopPropagation();
     labelMgr.addFilterLabel(pillBtn.dataset.filterLabel);
+    return;
+  }}
+  const favBtn = e.target instanceof Element ? e.target.closest('button.fav-act') : null;
+  if (favBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    const p = favBtn.dataset.favPath;
+    if (p) {{
+      const want = !labelMgr.isDirectlyFavorited(p);
+      labelMgr.toggleItem(p, labelMgr.FAVORITES_ID, want).catch(() => {{}});
+    }}
+    return;
+  }}
+  const lblBtn = e.target instanceof Element ? e.target.closest('button.lbl-act') : null;
+  if (lblBtn && labelMgr) {{
+    e.preventDefault();
+    e.stopPropagation();
+    labelMgr.openItemDialog(lblBtn.dataset.lblPath, lblBtn.dataset.lblTitle);
+    return;
+  }}
+  const foldBtn = e.target instanceof Element ? e.target.closest('button.fold-btn') : null;
+  if (foldBtn) {{
+    e.preventDefault();
+    e.stopPropagation();
+    const row = foldBtn.closest('.grid-dir-row[data-item-path]');
+    if (row) selectRowByPath(row.dataset.itemPath, false);
+    toggleFolderCollapse(foldBtn.dataset.fold, row ? row.dataset.itemPath : '');
+    return;
+  }}
+  const hideBtn = e.target instanceof Element ? e.target.closest('button.hide-act') : null;
+  if (hideBtn) {{
+    e.preventDefault();
+    e.stopPropagation();
+    const listBtn = rowsBody.querySelector('button.hide-act[data-hide-path="' + CSS.escape(hideBtn.dataset.hidePath || '') + '"]');
+    if (listBtn) listBtn.click();
+    return;
+  }}
+  const dirRow = e.target instanceof Element ? e.target.closest('.grid-dir-row[data-item-path]') : null;
+  if (dirRow) {{
+    if (e.target instanceof Element && e.target.closest('.rel-sub a,button')) return;
+    const folderNameLink = e.target instanceof Element ? e.target.closest('a.row-title') : null;
+    if (dirRow.dataset.currentFolder === '1') {{
+      selectRowByPath(dirRow.dataset.itemPath, false);
+      return;
+    }}
+    if (canFoldItems() && dirRow.dataset.itemRel && !folderNameLink) {{
+      e.preventDefault();
+      e.stopPropagation();
+      selectRowByPath(dirRow.dataset.itemPath, false);
+      toggleFolderCollapse(dirRow.dataset.itemRel, dirRow.dataset.itemPath);
+      return;
+    }}
   }}
 }});
 rowsBody.addEventListener('pointerover', (e) => {{
@@ -5402,7 +6509,670 @@ rowsBody.addEventListener('pointerover', (e) => {{
   for (const prev of rowsBody.querySelectorAll('tr.selected')) prev.classList.remove('selected');
   tr.classList.add('selected');
 }});
+let suppressSwipeClickUntil = 0;
+let swipeBackTarget = null; // {{folderPath, returnPath}} for right-swipe round-trip
+function flashSwipeRow(tr) {{
+  if (!tr) return;
+  tr.classList.remove('swipe-flash');
+  void tr.offsetWidth;
+  tr.classList.add('swipe-flash');
+  setTimeout(() => tr.classList.remove('swipe-flash'), 700);
+}}
+function jumpToEnclosingFolder(itemPath, currentTr, forceUp = false) {{
+  const anchorTop = currentTr ? currentTr.getBoundingClientRect().top : null;
+  if (!forceUp && swipeBackTarget && swipeBackTarget.folderPath === itemPath) {{
+    const backPath = swipeBackTarget.returnPath;
+    swipeBackTarget = null;
+    if (backPath && activeItems.some((it) => it.path === backPath)) {{
+      flashSwipeRow(selectRowByPath(backPath, true, true, anchorTop));
+      return true;
+    }}
+  }}
+  const curItem = activeItems.find((it) => it.path === itemPath);
+  if (curItem && curItem.rel) {{
+    let probe = curItem.rel;
+    while (probe.includes('/')) {{
+      probe = probe.slice(0, probe.lastIndexOf('/'));
+      const parentItem = activeItems.find((it) => it.is_dir && it.rel === probe);
+      if (parentItem) {{
+        swipeBackTarget = {{folderPath: parentItem.path, returnPath: itemPath}};
+        flashSwipeRow(selectRowByPath(parentItem.path, true, true, anchorTop));
+        return true;
+      }}
+    }}
+  }}
+  const curDirTr = (viewMode === 'grid' ? gridEl : rowsBody).querySelector('[data-current-folder="1"]');
+  if (curDirTr && curDirTr !== currentTr && curDirTr.dataset.itemPath) {{
+    swipeBackTarget = {{folderPath: curDirTr.dataset.itemPath, returnPath: itemPath}};
+    flashSwipeRow(selectRowByPath(curDirTr.dataset.itemPath, true, true, anchorTop));
+    return true;
+  }}
+  swipeBackTarget = null;
+  if (PARENT_HREF) {{
+    navigateInApp(PARENT_HREF);
+    return true;
+  }}
+  return false;
+}}
+const subtreeSnapshots = new Map(); // folderRel -> {{dirs: string[], wasCollapsed: Set<string>}} (local in-memory only)
+function getDirectChildDirs(folderRel) {{
+  const prefix = folderRel + '/';
+  const out = [];
+  for (const it of rawItems) {{
+    if (!it.is_dir || !it.rel || !it.rel.startsWith(prefix)) continue;
+    const rest = it.rel.slice(prefix.length);
+    if (rest && !rest.includes('/')) out.push(it.rel);
+  }}
+  return out;
+}}
+function getAllDescendantDirs(folderRel) {{
+  const prefix = folderRel + '/';
+  const out = [];
+  for (const it of rawItems) {{
+    if (it.is_dir && it.rel && it.rel.startsWith(prefix)) out.push(it.rel);
+  }}
+  return out;
+}}
+function applyLocalCollapseUpdate(anchorPath, needsRefetch, expandingMode = false) {{
+  let folderTr = null;
+  let beforeTop = null;
+  const container = viewMode === 'grid' ? gridEl : rowsBody;
+  if (anchorPath) {{
+    for (const tr of container.querySelectorAll('[data-item-path]')) {{
+      if (tr.dataset.itemPath === anchorPath) {{
+        folderTr = tr;
+        beforeTop = tr.getBoundingClientRect().top;
+        break;
+      }}
+    }}
+  }}
+  const pin = anchorPath ? {{path: anchorPath, top: beforeTop}} : null;
+  if (folderTr) {{
+    const fbtn = folderTr.querySelector('button.fold-btn');
+    const rel = folderTr.dataset.itemRel || '';
+    if (fbtn && rel) fbtn.setAttribute('aria-expanded', activeCollapsedSet().has(rel) ? 'false' : 'true');
+  }}
+  if (needsRefetch && expandingMode && recursiveCatalog === null) {{
+    if (folderTr) {{
+      const curDepth = Number((folderTr.querySelector('.row-main')?.style.getPropertyValue('--depth')) || '0');
+      insertSchematicExpandRows(folderTr, curDepth + 1);
+    }}
+    syncFoldAllBtn();
+    refreshList(true, false, pin);
+    return;
+  }}
+  const prevScrollY = window.scrollY;
+  const prevRendered = rendered;
+  const prevMinH = rowsBody.offsetHeight;
+  if (prevMinH > 0) rowsBody.style.minHeight = prevMinH + 'px';
+  activeItems = filterVisibleByCollapse();
+  const idx = anchorPath ? activeItems.findIndex((it) => it.path === anchorPath) : -1;
+  const targetRendered = Math.min(activeItems.length, Math.max(prevRendered, idx >= 0 ? idx + BATCH : BATCH));
+  rendered = 0;
+  while (rendered < targetRendered) appendBatch();
+  if (rendered === 0) appendBatch();
+  if (pin) {{
+    restorePinnedRow(pin);
+  }} else {{
+    window.scrollTo({{top: prevScrollY, behavior: 'instant'}});
+  }}
+  requestAnimationFrame(() => {{ rowsBody.style.minHeight = ''; }});
+  syncFoldAllBtn();
+  if (needsRefetch && recursiveCatalog === null) {{
+    refreshList(true, false, pin);
+  }}
+}}
+function collapseSubtreesLocal(folderRel, anchorPath) {{
+  if (!canFoldItems() || !folderRel) return false;
+  const childDirs = getDirectChildDirs(folderRel);
+  if (!childDirs.length) return false;
+  const cset = activeCollapsedSet();
+  const wasCollapsed = new Set(childDirs.filter((d) => cset.has(d)));
+  subtreeSnapshots.set(folderRel, {{dirs: childDirs.slice(), wasCollapsed}});
+  cset.delete(folderRel);
+  for (const d of childDirs) cset.add(d);
+  applyLocalCollapseUpdate(anchorPath, serverHasMore);
+  return true;
+}}
+function expandSubtreesLocal(folderRel, anchorPath, expandOneLevel = false) {{
+  if (!canFoldItems() || !folderRel) return false;
+  const cset = activeCollapsedSet();
+  let needsRefetch = false;
+  const wasSelfCollapsed = cset.has(folderRel);
+  cset.delete(folderRel);
+  if (wasSelfCollapsed && !rawItems.some((it) => it.rel.startsWith(folderRel + '/'))) needsRefetch = true;
+  if (expandOneLevel) {{
+    subtreeSnapshots.delete(folderRel);
+    for (const d of getDirectChildDirs(folderRel)) {{
+      if (cset.has(d)) {{
+        cset.delete(d);
+        if (!rawItems.some((it) => it.rel.startsWith(d + '/'))) needsRefetch = true;
+      }}
+    }}
+  }} else {{
+    const snap = subtreeSnapshots.get(folderRel);
+    if (snap) {{
+      for (const d of snap.dirs) {{
+        if (snap.wasCollapsed.has(d)) cset.add(d);
+        else {{
+          cset.delete(d);
+          if (!rawItems.some((it) => it.rel.startsWith(d + '/'))) needsRefetch = true;
+        }}
+      }}
+      subtreeSnapshots.delete(folderRel);
+    }}
+  }}
+  applyLocalCollapseUpdate(anchorPath, needsRefetch, true);
+  return true;
+}}
+function cycleLocalCollapse(folderRel, anchorPath) {{
+  if (!canFoldItems() || !folderRel) return false;
+  const cset = activeCollapsedSet();
+  // Stage 3: if folder itself is collapsed -> expand back to pre-collapse state
+  if (cset.has(folderRel)) {{
+    return expandSubtreesLocal(folderRel, anchorPath, false);
+  }}
+  // Stage 1: if folder is open and has at least one expanded direct child folder -> collapse subtrees locally
+  const childDirs = getDirectChildDirs(folderRel);
+  const anyChildOpen = childDirs.some((d) => !cset.has(d));
+  if (childDirs.length && anyChildOpen) {{
+    return collapseSubtreesLocal(folderRel, anchorPath);
+  }}
+  // Stage 2: collapse the folder itself (preserving any saved subtree snapshot for Stage 3)
+  cset.add(folderRel);
+  applyLocalCollapseUpdate(anchorPath, serverHasMore);
+  return true;
+}}
+function resolveLeftSwipeTarget(itemPath) {{
+  const curItem = activeItems.find((it) => it.path === itemPath);
+  if (!curItem || !curItem.rel) return null;
+  if (curItem.is_dir) return {{rel: curItem.rel, path: curItem.path}};
+  let probe = curItem.rel;
+  while (probe.includes('/')) {{
+    probe = probe.slice(0, probe.lastIndexOf('/'));
+    const parentItem = activeItems.find((it) => it.is_dir && it.rel === probe);
+    if (parentItem) return {{rel: parentItem.rel, path: parentItem.path}};
+  }}
+  return null;
+}}
+const SWIPE_SHORT_PX = 44;
+const SWIPE_DEEP_PX = 96;
+function toggleLocalCollapseFromSwipe(itemPath, swipeDist = SWIPE_SHORT_PX) {{
+  if (!canFoldItems()) return false;
+  const target = resolveLeftSwipeTarget(itemPath);
+  if (!target) return false;
+  const cset = activeCollapsedSet();
+  // State A: folder itself is collapsed -> expand/undo back to pre-collapse state
+  if (cset.has(target.rel)) {{
+    return expandSubtreesLocal(target.rel, target.path, false);
+  }}
+  // State B: folder is open with a saved subtree undo snapshot
+  if (subtreeSnapshots.has(target.rel)) {{
+    if (swipeDist >= SWIPE_DEEP_PX) {{
+      // Further left: collapse the folder itself (keeping snapshot for later undo)
+      cset.add(target.rel);
+      applyLocalCollapseUpdate(target.path, serverHasMore);
+      return true;
+    }}
+    // Slight left: undo / restore the collapsed subtrees
+    return expandSubtreesLocal(target.rel, target.path, false);
+  }}
+  // State C: fresh open folder
+  const childDirs = getDirectChildDirs(target.rel);
+  const anyChildOpen = childDirs.length && childDirs.some((d) => !cset.has(d));
+  if (anyChildOpen && swipeDist < SWIPE_DEEP_PX) {{
+    return collapseSubtreesLocal(target.rel, target.path);
+  }}
+  cset.add(target.rel);
+  applyLocalCollapseUpdate(target.path, serverHasMore);
+  return true;
+}}
+const rowCtxMenu = document.getElementById('row-ctx-menu');
+function hideRowCtxMenu() {{
+  if (rowCtxMenu) rowCtxMenu.hidden = true;
+}}
+function toggleFocusSpecificFolder(folderRel, anchorPath) {{
+  const {{keepOpen, others}} = getFocusPlan(folderRel);
+  if (!others.length) return;
+  const cset = activeCollapsedSet();
+  const focused = others.every((d) => cset.has(d)) && [...keepOpen].every((d) => !cset.has(d));
+  let needsRefetch = false;
+  if (focused) {{
+    for (const d of others) {{
+      cset.delete(d);
+      if (!rawItems.some((it) => it.rel.startsWith(d + '/'))) needsRefetch = true;
+    }}
+  }} else {{
+    needsRefetch = serverHasMore;
+    for (const d of keepOpen) {{
+      cset.delete(d);
+      if (!rawItems.some((it) => it.rel.startsWith(d + '/'))) needsRefetch = true;
+    }}
+    for (const d of others) cset.add(d);
+  }}
+  applyLocalCollapseUpdate(anchorPath, needsRefetch);
+}}
+function expandAllCurrentTemp() {{
+  if (!canFoldItems()) return;
+  const cset = activeCollapsedSet();
+  cset.clear();
+  if (recursiveCatalog === null) {{
+    refreshList(true, false);
+  }} else {{
+    applyCollapseFilter();
+  }}
+}}
+async function startFolderSlideshow(folderPath) {{
+  const dirArg = folderPath || CUR_DIR || '/';
+  const prevSummary = summaryEl ? summaryEl.textContent : '';
+  if (summaryEl) summaryEl.textContent = 'Preparing slideshow…';
+  try {{
+    // Include folders in server query so tree-order (ls -lR) directory ordering is preserved,
+    // then filter to images for the slideshow.
+    const url = PREFIX + '_api/search?dir=' + encodeURIComponent(dirArg) +
+      '&type=images,folders&sort=' + encodeURIComponent(sortBy) +
+      '&order=' + encodeURIComponent(sortOrder) +
+      (SHOW_HIDDEN ? '&all=1' : '') +
+      '&offset=0&limit=2000';
+    const resp = await fetch(url, {{cache: 'no-store'}});
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    const imgs = (data.results || [])
+      .filter((it) => it.kind === 'image')
+      .map((it) => ({{
+        kind: it.kind,
+        raw: itemRawHref(it),
+        href: itemHref(it),
+        relpath: it.path,
+        title: it.rel || it.name,
+      }}));
+    if (summaryEl) summaryEl.textContent = prevSummary;
+    if (!imgs.length) return;
+    openLb(imgs[0].raw, {{customItems: imgs, autoSlide: true}});
+  }} catch {{
+    if (summaryEl) summaryEl.textContent = prevSummary;
+  }}
+}}
+function openRowCtxMenu(x, y, tr) {{
+  if (!rowCtxMenu || !tr) return;
+  const itemPath = tr.dataset.itemPath || '';
+  const isCurFolder = tr.dataset.currentFolder === '1';
+  const item = isCurFolder
+    ? (CUR_DIR_INFO ? {{...CUR_DIR_INFO, is_dir: true, rel: ''}} : null)
+    : activeItems.find((it) => it.path === itemPath);
+  if (!item) return;
+  selectRowByPath(itemPath, false);
+  const actions = [];
+  let targetFolder = null;
+  if (item.is_dir && item.rel) {{
+    targetFolder = item;
+  }} else if (!item.is_dir && item.rel) {{
+    let probe = item.rel;
+    while (probe.includes('/')) {{
+      probe = probe.slice(0, probe.lastIndexOf('/'));
+      const found = activeItems.find((it) => it.is_dir && it.rel === probe);
+      if (found) {{ targetFolder = found; break; }}
+    }}
+  }}
+  if (item.is_dir) {{
+    if (isCurFolder) {{
+      if (canFoldItems()) {{
+        const topDirs = getTopLevelDirRels();
+        if (topDirs.length) {{
+          const cset = activeCollapsedSet();
+          const allTopCollapsed = topDirs.every((d) => cset.has(d));
+          actions.push({{
+            label: allTopCollapsed ? '▾ Expand top folders' : '▸ Collapse top folders',
+            fn: () => toggleFoldAll(),
+          }});
+          actions.push({{label: '▾ Expand all', fn: () => expandAllCurrentTemp()}});
+        }}
+      }}
+      actions.push({{label: '▶ Slideshow (directory order)', fn: () => startFolderSlideshow(CUR_DIR)}});
+      actions.push({{sep: true}});
+    }} else if (canFoldItems() && targetFolder) {{
+      const cset = activeCollapsedSet();
+      const isCollapsed = cset.has(targetFolder.rel);
+      const childDirs = getDirectChildDirs(targetFolder.rel);
+      const anyChildOpen = childDirs.some((d) => !cset.has(d));
+      const hasSnap = subtreeSnapshots.has(targetFolder.rel);
+      if (!isCollapsed && childDirs.length && anyChildOpen) {{
+        actions.push({{label: '▸ Collapse subtrees', fn: () => collapseSubtreesLocal(targetFolder.rel, targetFolder.path)}});
+      }} else if (hasSnap) {{
+        actions.push({{label: '▾ Restore subtrees', fn: () => expandSubtreesLocal(targetFolder.rel, targetFolder.path, false)}});
+      }}
+      if (childDirs.length || isCollapsed) {{
+        actions.push({{label: '▾ Expand subtrees (1 level)', fn: () => expandSubtreesLocal(targetFolder.rel, targetFolder.path, true)}});
+      }}
+      actions.push({{
+        label: isCollapsed ? '▾ Expand folder' : '▸ Collapse folder',
+        fn: () => toggleFolderCollapse(targetFolder.rel, targetFolder.path),
+      }});
+      const plan = getFocusPlan(targetFolder.rel);
+      if (plan.others.length) {{
+        const focused = plan.others.every((d) => cset.has(d)) && [...plan.keepOpen].every((d) => !cset.has(d));
+        actions.push({{
+          label: focused ? '◎ Show other folders' : '◎ Focus this folder',
+          fn: () => toggleFocusSpecificFolder(targetFolder.rel, targetFolder.path),
+        }});
+      }}
+      actions.push({{label: '▶ Slideshow (this folder)', fn: () => startFolderSlideshow(targetFolder.path)}});
+      actions.push({{sep: true}});
+    }}
+    if (!isCurFolder) {{
+      actions.push({{label: '📂 Open folder', fn: () => navigateInApp(itemHref(item))}});
+    }}
+  }} else {{
+    actions.push({{label: '🖼 Open viewer', fn: () => openRowElement(tr)}});
+    if (targetFolder) {{
+      actions.push({{label: '↩ Jump to ' + targetFolder.name + '/', fn: () => jumpToEnclosingFolder(item.path, tr)}});
+      if (canFoldItems()) {{
+        const cset = activeCollapsedSet();
+        const childDirs = getDirectChildDirs(targetFolder.rel);
+        if (childDirs.some((d) => !cset.has(d))) {{
+          actions.push({{label: '▸ Collapse subtrees of ' + targetFolder.name + '/', fn: () => collapseSubtreesLocal(targetFolder.rel, targetFolder.path)}});
+        }}
+        actions.push({{label: '▸ Collapse ' + targetFolder.name + '/', fn: () => toggleFolderCollapse(targetFolder.rel, targetFolder.path)}});
+      }}
+    }}
+    actions.push({{sep: true}});
+  }}
+  if (labelMgr) {{
+    const isFav = labelMgr.isDirectlyFavorited(item.path);
+    actions.push({{
+      label: isFav ? '★ Remove Favorite' : '☆ Add Favorite',
+      fn: () => labelMgr.toggleItem(item.path, labelMgr.FAVORITES_ID, !isFav).catch(() => {{}}),
+    }});
+    actions.push({{label: '🏷 Labels…', fn: () => labelMgr.openItemDialog(item.path, item.name)}});
+  }}
+  if (!item.is_dir) {{
+    actions.push({{label: '⬇ Download', fn: () => {{ location.assign(itemRawHref(item) + '?download=1'); }}}});
+  }}
+  if (!actions.length) return;
+  rowCtxMenu.innerHTML = '';
+  const hdr = document.createElement('div');
+  hdr.className = 'ctx-menu-hdr';
+  hdr.textContent = item.name + (item.is_dir ? '/' : '');
+  rowCtxMenu.appendChild(hdr);
+  for (const act of actions) {{
+    if (act.sep) {{
+      const sep = document.createElement('div');
+      sep.className = 'ctx-sep';
+      rowCtxMenu.appendChild(sep);
+      continue;
+    }}
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    btn.textContent = act.label;
+    btn.addEventListener('click', () => {{
+      hideRowCtxMenu();
+      act.fn();
+    }});
+    rowCtxMenu.appendChild(btn);
+  }}
+  rowCtxMenu.hidden = false;
+  const mw = rowCtxMenu.offsetWidth || 220;
+  const mh = rowCtxMenu.offsetHeight || 200;
+  const left = Math.max(8, Math.min(x, window.innerWidth - mw - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - mh - 8));
+  rowCtxMenu.style.left = left + 'px';
+  rowCtxMenu.style.top = top + 'px';
+}}
+for (const host of [rowsBody, gridEl]) {{
+  host.addEventListener('contextmenu', (e) => {{
+    if (!lb.hidden || e.shiftKey) return;
+    const tr = e.target instanceof Element ? e.target.closest('[data-item-path]') : null;
+    if (!tr) return;
+    e.preventDefault();
+    openRowCtxMenu(e.clientX, e.clientY, tr);
+  }});
+}}
+document.addEventListener('mousedown', (e) => {{
+  if (rowCtxMenu && !rowCtxMenu.hidden && !(e.target instanceof Element && rowCtxMenu.contains(e.target))) {{
+    hideRowCtxMenu();
+  }}
+}});
+document.addEventListener('keydown', (e) => {{
+  if (e.key === 'Escape' && rowCtxMenu && !rowCtxMenu.hidden) {{
+    e.preventDefault();
+    hideRowCtxMenu();
+  }}
+}});
+window.addEventListener('scroll', hideRowCtxMenu, {{passive: true}});
+window.addEventListener('blur', hideRowCtxMenu);
+// Custom pull-to-refresh for iOS/iPadOS standalone PWAs (where native Safari PTR is disabled)
+const ptrInd = document.getElementById('ptr-ind');
+let ptrState = null;
+window.addEventListener('touchstart', (e) => {{
+  if (!ptrInd || !lb.hidden || e.touches.length !== 1) return;
+  if (window.scrollY > 2) return;
+  if (e.target instanceof Element && e.target.closest('input,select,textarea,dialog,.ctx-menu')) return;
+  const t = e.touches[0];
+  ptrState = {{startX: t.clientX, startY: t.clientY, dy: 0, active: false}};
+}}, {{passive: true}});
+window.addEventListener('touchmove', (e) => {{
+  if (!ptrState || e.touches.length !== 1) return;
+  if (window.scrollY > 2) {{ ptrState = null; return; }}
+  const t = e.touches[0];
+  const dx = t.clientX - ptrState.startX;
+  const dy = t.clientY - ptrState.startY;
+  if (!ptrState.active) {{
+    if (dy < 14) return;
+    if (Math.abs(dx) > dy * 0.7) {{ ptrState = null; return; }}
+    ptrState.active = true;
+    ptrInd.classList.add('pulling');
+  }}
+  if (dy <= 0) {{
+    ptrInd.classList.remove('pulling', 'ready');
+    ptrInd.style.transform = '';
+    ptrState.dy = 0;
+    return;
+  }}
+  ptrState.dy = dy;
+  const pullPx = Math.min(dy * 0.5, 68);
+  const ready = dy >= 82;
+  ptrInd.style.transform = 'translate(-50%,' + (pullPx - 32).toFixed(1) + 'px)';
+  ptrInd.classList.toggle('ready', ready);
+  ptrInd.textContent = ready ? '↻ Release to refresh' : '↓ Pull to refresh';
+}}, {{passive: true}});
+function finishPtr(cancelled) {{
+  if (!ptrState) return;
+  const {{dy, active}} = ptrState;
+  ptrState = null;
+  if (!active || !ptrInd) return;
+  ptrInd.classList.remove('pulling');
+  if (!cancelled && dy >= 82) {{
+    ptrInd.classList.add('ready');
+    ptrInd.textContent = '↻ Refreshing…';
+    ptrInd.style.transform = 'translate(-50%, 10px)';
+    ptrInd.style.opacity = '1';
+    location.reload();
+    return;
+  }}
+  ptrInd.classList.remove('ready');
+  ptrInd.style.transform = '';
+}}
+window.addEventListener('touchend', () => finishPtr(false), {{passive: true}});
+window.addEventListener('touchcancel', () => finishPtr(true), {{passive: true}});
+const swipeUnderlay = document.getElementById('swipe-underlay');
+function getSwipeHint(tr, dir, swipeDist = 0) {{
+  const itemPath = tr ? (tr.dataset.itemPath || '') : '';
+  if (dir === 'right') {{
+    if (swipeBackTarget && swipeBackTarget.folderPath === itemPath) {{
+      if (swipeDist >= SWIPE_DEEP_PX) return {{ico: '↖', lbl: 'Folder', deep: true}};
+      return {{ico: '↪', lbl: 'Back', deep: false}};
+    }}
+    return {{ico: '↖', lbl: 'Folder', deep: false}};
+  }}
+  const target = resolveLeftSwipeTarget(itemPath);
+  if (!target) return {{ico: '▸', lbl: 'Collapse', deep: false}};
+  const cset = activeCollapsedSet();
+  if (cset.has(target.rel)) {{
+    return {{ico: '↩', lbl: subtreeSnapshots.has(target.rel) ? 'Undo' : 'Expand', deep: false}};
+  }}
+  if (subtreeSnapshots.has(target.rel)) {{
+    if (swipeDist >= SWIPE_DEEP_PX) return {{ico: '▸', lbl: 'Collapse', deep: true}};
+    return {{ico: '↩', lbl: 'Undo', deep: false}};
+  }}
+  const childDirs = getDirectChildDirs(target.rel);
+  if (childDirs.length && childDirs.some((d) => !cset.has(d))) {{
+    if (swipeDist >= SWIPE_DEEP_PX) return {{ico: '▸', lbl: 'Collapse', deep: true}};
+    return {{ico: '▸', lbl: 'Subtrees', deep: false}};
+  }}
+  return {{ico: '▸', lbl: 'Collapse', deep: false}};
+}}
+function updateSwipeUnderlay(sw, tx) {{
+  if (!swipeUnderlay || !sw || !sw.baseRect) return;
+  const r = sw.baseRect;
+  const w = Math.max(0, Math.abs(tx));
+  if (w < 4) {{ swipeUnderlay.hidden = true; return; }}
+  const absDx = Math.abs(sw.dx);
+  const hint = getSwipeHint(sw.tr, sw.dir, absDx);
+  const key = hint.ico + '|' + hint.lbl;
+  if (sw.lastHintKey !== key) {{
+    sw.lastHintKey = key;
+    swipeUnderlay.innerHTML = '<span class="sw-ico">' + hint.ico + '</span><span class="sw-lbl">' + escHtml(hint.lbl) + '</span>';
+  }}
+  swipeUnderlay.hidden = false;
+  swipeUnderlay.style.top = r.top + 'px';
+  swipeUnderlay.style.height = r.height + 'px';
+  swipeUnderlay.style.width = w.toFixed(1) + 'px';
+  swipeUnderlay.style.left = (sw.dir === 'right' ? r.left : (r.right + tx)).toFixed(1) + 'px';
+  swipeUnderlay.classList.toggle('ready', absDx >= SWIPE_SHORT_PX);
+  swipeUnderlay.classList.toggle('deep', Boolean(hint.deep));
+}}
+function initSwipeUnderlay(sw) {{
+  if (!swipeUnderlay || !sw) return;
+  sw.baseRect = sw.tr.getBoundingClientRect();
+  const hint = getSwipeHint(sw.tr, sw.dir, 0);
+  sw.lastHintKey = hint.ico + '|' + hint.lbl;
+  swipeUnderlay.innerHTML = '<span class="sw-ico">' + hint.ico + '</span><span class="sw-lbl">' + escHtml(hint.lbl) + '</span>';
+  swipeUnderlay.classList.remove('ready', 'deep');
+}}
+function hideSwipeUnderlay() {{
+  if (swipeUnderlay) {{
+    swipeUnderlay.hidden = true;
+    swipeUnderlay.classList.remove('ready', 'deep');
+  }}
+}}
+let rowSwipe = null;
+for (const swipeHost of [rowsBody, gridEl]) {{
+  swipeHost.addEventListener('touchstart', (e) => {{
+    if (!lb.hidden || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (t.clientX < 24) return; // preserve iOS system back-swipe from left edge
+    if (e.target instanceof Element && e.target.closest('button,input,select,textarea')) return;
+    const tr = e.target instanceof Element ? e.target.closest('[data-item-path]') : null;
+    if (!tr) return;
+    rowSwipe = {{tr, startX: t.clientX, startY: t.clientY, dx: 0, dir: '', locked: false}};
+  }}, {{passive: true}});
+  swipeHost.addEventListener('touchmove', (e) => {{
+    if (!rowSwipe || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - rowSwipe.startX;
+    const dy = t.clientY - rowSwipe.startY;
+    if (!rowSwipe.locked) {{
+      if (Math.hypot(dx, dy) < 12) return;
+      if (Math.abs(dy) > Math.abs(dx) * 0.8) {{
+        rowSwipe = null;
+        return;
+      }}
+      rowSwipe.dir = dx > 0 ? 'right' : 'left';
+      if (rowSwipe.dir === 'left' && !canFoldItems()) {{
+        rowSwipe = null;
+        return;
+      }}
+      rowSwipe.locked = true;
+      initSwipeUnderlay(rowSwipe);
+      rowSwipe.tr.style.transition = 'none';
+      rowSwipe.tr.classList.add(rowSwipe.dir === 'right' ? 'swiping-right' : 'swiping-left');
+    }}
+    e.preventDefault();
+    rowSwipe.dx = rowSwipe.dir === 'right' ? Math.max(0, dx) : Math.min(0, dx);
+    const mag = Math.min(Math.abs(rowSwipe.dx) * 0.62, 132);
+    const tx = rowSwipe.dir === 'right' ? mag : -mag;
+    rowSwipe.tr.style.transform = 'translateX(' + tx.toFixed(1) + 'px)';
+    rowSwipe.tr.classList.toggle('swiping-ready', Math.abs(rowSwipe.dx) >= SWIPE_SHORT_PX);
+    updateSwipeUnderlay(rowSwipe, tx);
+  }}, {{passive: false}});
+  swipeHost.addEventListener('touchend', () => finishRowSwipe(false), {{passive: true}});
+  swipeHost.addEventListener('touchcancel', () => finishRowSwipe(true), {{passive: true}});
+  swipeHost.addEventListener('dragstart', (e) => {{
+    if (lb.hidden) e.preventDefault();
+  }});
+  swipeHost.addEventListener('mousedown', (e) => {{
+    if (e.button !== 0 || !lb.hidden) return;
+    if (e.target instanceof Element && e.target.closest('button,input,select,textarea')) return;
+    const tr = e.target instanceof Element ? e.target.closest('[data-item-path]') : null;
+    if (!tr) return;
+    e.preventDefault();
+    rowSwipe = {{tr, startX: e.clientX, startY: e.clientY, dx: 0, dir: '', locked: false, mouse: true}};
+  }});
+}}
+function finishRowSwipe(cancelled) {{
+  if (!rowSwipe) return;
+  const {{tr, dx, dir, locked}} = rowSwipe;
+  rowSwipe = null;
+  hideSwipeUnderlay();
+  if (!locked) return;
+  suppressSwipeClickUntil = Date.now() + 400;
+  tr.classList.remove('swiping-right', 'swiping-left', 'swiping-ready');
+  tr.style.transition = 'transform .22s cubic-bezier(.22,.85,.32,1)';
+  tr.style.transform = '';
+  setTimeout(() => {{ tr.style.transition = ''; }}, 240);
+  if (!cancelled && Math.abs(dx) >= SWIPE_SHORT_PX) {{
+    if (dir === 'right') jumpToEnclosingFolder(tr.dataset.itemPath || '', tr, Math.abs(dx) >= SWIPE_DEEP_PX);
+    else if (dir === 'left') toggleLocalCollapseFromSwipe(tr.dataset.itemPath || '', Math.abs(dx));
+  }}
+}}
+window.addEventListener('mousemove', (e) => {{
+  if (!rowSwipe || !rowSwipe.mouse) return;
+  const dx = e.clientX - rowSwipe.startX;
+  const dy = e.clientY - rowSwipe.startY;
+  if (!rowSwipe.locked) {{
+    if (Math.hypot(dx, dy) < 12) return;
+    if (Math.abs(dy) > Math.abs(dx) * 0.8) {{
+      rowSwipe = null;
+      return;
+    }}
+    rowSwipe.dir = dx > 0 ? 'right' : 'left';
+    if (rowSwipe.dir === 'left' && !canFoldItems()) {{
+      rowSwipe = null;
+      return;
+    }}
+    rowSwipe.locked = true;
+    initSwipeUnderlay(rowSwipe);
+    rowSwipe.tr.style.transition = 'none';
+    rowSwipe.tr.classList.add(rowSwipe.dir === 'right' ? 'swiping-right' : 'swiping-left');
+  }}
+  e.preventDefault();
+  rowSwipe.dx = rowSwipe.dir === 'right' ? Math.max(0, dx) : Math.min(0, dx);
+  const mag = Math.min(Math.abs(rowSwipe.dx) * 0.62, 132);
+  const tx = rowSwipe.dir === 'right' ? mag : -mag;
+  rowSwipe.tr.style.transform = 'translateX(' + tx.toFixed(1) + 'px)';
+  rowSwipe.tr.classList.toggle('swiping-ready', Math.abs(rowSwipe.dx) >= SWIPE_SHORT_PX);
+  updateSwipeUnderlay(rowSwipe, tx);
+}});
+window.addEventListener('mouseup', () => {{
+  if (rowSwipe && rowSwipe.mouse) finishRowSwipe(false);
+}});
+
+rowsBody.addEventListener('dblclick', (e) => {{
+  if (viewMode !== 'list' || !lb.hidden) return;
+  if (e.target instanceof Element && e.target.closest('button,a.dl,.rel-sub a')) return;
+  const tr = e.target instanceof Element ? e.target.closest('tr[data-item-path]') : null;
+  if (!tr || tr.dataset.isDir === '1') return;
+  e.preventDefault();
+  selectRowByPath(tr.dataset.itemPath, false);
+  openRowElement(tr);
+}});
 rowsBody.addEventListener('click', async (e) => {{
+  if (Date.now() < suppressSwipeClickUntil) {{
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }}
   const unlblBtn = e.target.closest('button[data-unlabel-id]');
   if (unlblBtn && labelMgr) {{
     e.preventDefault();
@@ -5454,10 +7224,10 @@ rowsBody.addEventListener('click', async (e) => {{
       selectRowByPath(tr.dataset.itemPath, false);
       return;
     }}
-    // In recursive mode, tapping/clicking the folder icon, triangle, or row body collapses/expands it;
+    // In recursive or filter mode, tapping/clicking the folder icon, triangle, or row body collapses/expands it;
     // tapping the actual folder name link navigates into the folder.
-    const folderNameLink = e.target instanceof Element ? e.target.closest('td.name .row-main > div > a[href]') : null;
-    if (recursive && tr.dataset.isDir === '1' && tr.dataset.itemRel && !folderNameLink) {{
+    const folderNameLink = e.target instanceof Element ? e.target.closest('a.row-title') : null;
+    if (canFoldItems() && tr.dataset.isDir === '1' && tr.dataset.itemRel && !folderNameLink) {{
       e.preventDefault();
       e.stopPropagation();
       selectRowByPath(tr.dataset.itemPath, false);
@@ -5466,6 +7236,13 @@ rowsBody.addEventListener('click', async (e) => {{
     }}
     // If user clicked directly on a link inside the row, let the link handler run after selecting
     if (e.target instanceof Element && e.target.closest('a[href]')) {{
+      selectRowByPath(tr.dataset.itemPath, false);
+      return;
+    }}
+    if (window.getSelection && String(window.getSelection()).length > 0) return;
+    // On desktop (fine pointer), clicking empty row whitespace selects the row rather than opening the viewer;
+    // clicking the thumbnail/title link or pressing Enter opens it. On touch devices, tapping anywhere opens it.
+    if (!window.matchMedia('(pointer:coarse)').matches) {{
       selectRowByPath(tr.dataset.itemPath, false);
       return;
     }}
@@ -5590,7 +7367,7 @@ if (unmountBtn) {{
         prepare_url = prefix + "_api/prepare?p=" + quote(norm_rel, safe="/")
         title = html.escape(path.name)
         page = f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-accent="{html.escape(self.server.config.accent_color)}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -5601,16 +7378,21 @@ if (unmountBtn) {{
 <link rel="icon" type="image/png" href="{html.escape(prefix)}favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(prefix)}apple-touch-icon.png?v=3">
 <style>
-:root{{color-scheme:dark;--bg:#111;--panel:#1c1917;--ink:#f0eae0;--muted:#a99d8e;--accent:#e07f6f;--border:#3a322b}}
+:root{{color-scheme:dark;--bg:#131110;--panel:rgba(22,20,18,.84);--ink:#f4efe9;--muted:#9e958b;--accent:#d4836a;--border:rgba(255,255,255,.14);--specular:rgba(255,255,255,.10)}}
+:root[data-accent="ocean"]{{--accent:#6aaad0}}
+:root[data-accent="sage"]{{--accent:#7db896}}
+:root[data-accent="amber"]{{--accent:#d9a45b}}
+:root[data-accent="indigo"]{{--accent:#8e93e0}}
+:root[data-accent="slate"]{{--accent:#94a3b8}}
 *{{box-sizing:border-box}}
-body{{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;display:flex;flex-direction:column}}
-header{{display:flex;justify-content:space-between;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.75rem 1.2rem;background:var(--panel);border-bottom:1px solid var(--border)}}
-h1{{margin:0;font-size:1rem;font-weight:600;word-break:break-word}}
+body{{margin:0;min-height:100vh;min-height:100dvh;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}}
+header{{display:flex;justify-content:space-between;align-items:center;gap:.8rem;flex-wrap:wrap;padding:max(.7rem,calc(env(safe-area-inset-top) + .45rem)) max(1.1rem,env(safe-area-inset-right)) .7rem max(1.1rem,env(safe-area-inset-left));background:var(--panel);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border-bottom:1px solid var(--border);box-shadow:inset 0 1px 0 var(--specular)}}
+h1{{margin:0;font-size:1.02rem;font-weight:600;word-break:break-word}}
 .actions{{display:flex;gap:.55rem;flex-wrap:wrap}}
-a.btn{{color:var(--ink);background:transparent;border:1px solid var(--border);border-radius:4px;padding:.3rem .68rem;text-decoration:none;font-size:.86rem}}
+a.btn{{color:var(--ink);background:rgba(255,255,255,.07);border:1px solid var(--border);box-shadow:inset 0 1px 0 var(--specular);border-radius:10px;padding:.38rem .78rem;text-decoration:none;font-size:.86rem;font-weight:500}}
 a.btn:hover{{border-color:var(--accent);color:var(--accent)}}
-main{{flex:1;display:grid;place-items:center;padding:1rem}}
-video{{max-width:100%;max-height:calc(100vh - 5.5rem);width:auto;height:auto;background:#000;border-radius:4px}}
+main{{flex:1;display:grid;place-items:center;padding:1rem max(1rem,env(safe-area-inset-right)) max(1.25rem,env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left))}}
+video{{max-width:100%;max-height:calc(100dvh - 5.5rem);width:auto;height:auto;background:#000;border-radius:10px;box-shadow:0 12px 36px rgba(0,0,0,.45)}}
 video[hidden]{{display:none}}
 #status{{color:var(--muted);font-size:.95rem;text-align:center;max-width:34rem}}
 </style>

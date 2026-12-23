@@ -465,7 +465,8 @@ class ServerIntegrationTests(unittest.TestCase):
         # Pinch-zoom, iOS viewport sync, scroll restore, and in-place hide
         self.assertIn("beginTouchPinch", html_text)
         self.assertIn("gesturestart", html_text)
-        self.assertIn('id="lb-share"', html_text)
+        self.assertIn('id="lb-dl"', html_text)
+        self.assertIn('id="sort-bar"', html_text)
         self.assertIn("syncLbUrl", html_text)
         self.assertIn("saveGalleryScroll", html_text)
         self.assertIn("syncLbViewport", html_text)

@@ -178,6 +178,9 @@ class RootConfig:
         )
 
 
+ACCENT_PRESETS = ("brick", "ocean", "sage", "amber", "indigo", "slate")
+
+
 @dataclass
 class ServerConfig:
     """Top-level per-user mediaserve configuration (network/proxy agnostic)."""
@@ -191,6 +194,8 @@ class ServerConfig:
     show_dock_icon: bool = True
     hide_empty_media_dirs: bool = True
     allow_remote_admin: bool = False
+    auto_lock_on_background: bool = False
+    accent_color: str = "brick"
     roots: list[RootConfig] = field(default_factory=list)
 
     def get_root(self, slug: str) -> RootConfig | None:
@@ -220,6 +225,8 @@ class ServerConfig:
             "show_dock_icon": self.show_dock_icon,
             "hide_empty_media_dirs": self.hide_empty_media_dirs,
             "allow_remote_admin": self.allow_remote_admin,
+            "auto_lock_on_background": self.auto_lock_on_background,
+            "accent_color": self.accent_color,
             "roots": [r.to_dict() for r in self.roots],
         }
         if self.base_path:
@@ -252,6 +259,10 @@ class ServerConfig:
         show_dock = bool(data.get("show_dock_icon", True))
         hide_empty = bool(data.get("hide_empty_media_dirs", True))
         allow_remote = bool(data.get("allow_remote_admin", False))
+        auto_lock_bg = bool(data.get("auto_lock_on_background", False))
+        accent = str(data.get("accent_color", "brick") or "brick").strip().lower()
+        if accent not in ACCENT_PRESETS:
+            accent = "brick"
         return cls(
             schema_version=int(data.get("schema_version", SCHEMA_VERSION)),
             host=host,
@@ -262,6 +273,8 @@ class ServerConfig:
             show_dock_icon=show_dock,
             hide_empty_media_dirs=hide_empty,
             allow_remote_admin=allow_remote,
+            auto_lock_on_background=auto_lock_bg,
+            accent_color=accent,
             roots=roots,
         )
 

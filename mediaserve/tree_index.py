@@ -37,11 +37,13 @@ class TreeEntry:
         "is_dot",
         "full_path",
         "has_media",
+        "has_dot_media",
         "fs_tags",
         "fs_inherited_tags",
         "fs_loaded",
         "size",
         "mtime_ts",
+        "ctime_ts",
         "mtime_str",
         "mtime_ns",
         "stat_loaded",
@@ -67,11 +69,13 @@ class TreeEntry:
         self.is_dot = is_dot
         self.full_path = full_path
         self.has_media = (not is_dir) and (ext in ALL_MEDIA_EXTS)
+        self.has_dot_media = False
         self.fs_tags: list[dict[str, Any]] = []
         self.fs_inherited_tags: list[dict[str, Any]] = []
         self.fs_loaded: bool = False
         self.size: int = 0
         self.mtime_ts: float = 0.0
+        self.ctime_ts: float = 0.0
         self.mtime_str: str = ""
         self.mtime_ns: int = 0
         self.stat_loaded: bool = False
@@ -86,6 +90,7 @@ class TreeEntry:
             return False
         self.size = 0 if self.is_dir else st.st_size
         self.mtime_ts = st.st_mtime
+        self.ctime_ts = float(getattr(st, "st_birthtime", st.st_ctime))
         self.mtime_str = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
         self.mtime_ns = st.st_mtime_ns
         self.stat_loaded = True
@@ -106,6 +111,13 @@ def _classify(name: str, is_dir: bool) -> tuple[str, str]:
     return "file", ext_l
 
 
+def _preorder_key(te: TreeEntry) -> list[tuple[int, str]]:
+    parts = te.rel_clean.lower().split("/")
+    if te.is_dir:
+        return [(1, p) for p in parts]
+    return [(1, p) for p in parts[:-1]] + [(0, parts[-1])]
+
+
 class RootTreeIndex:
     """Thread-safe per-root in-memory snapshot of all files & folders."""
 
@@ -121,16 +133,21 @@ class RootTreeIndex:
         self._entries: list[TreeEntry] | None = None
         self._dot_dirs: list[tuple[str, str, TreeEntry]] = []
         self._dot_entries: list[TreeEntry] | None = None
+        self._all_entries: list[TreeEntry] | None = None
         self._built_at: float = 0.0
         self._building: bool = False
         self._ready_ev = threading.Event()
+        self._stat_warming: bool = False
+        self._stat_gen: int = 0
 
     def invalidate(self) -> None:
         with self._lock:
             self._entries = None
             self._dot_dirs = []
             self._dot_entries = None
+            self._all_entries = None
             self._built_at = 0.0
+            self._stat_gen += 1
 
     def _scan_subtree(
         self,
@@ -264,6 +281,7 @@ class RootTreeIndex:
                 if sub_dots:
                     dot_dirs.extend(sub_dots)
 
+        all_entries.sort(key=_preorder_key)
         return all_entries, dot_dirs
 
     def _populate_finder_tags_bg(self, entries: list[TreeEntry]) -> None:
@@ -313,7 +331,9 @@ class RootTreeIndex:
                     self._entries = entries
                     self._dot_dirs = dot_dirs
                     self._dot_entries = None
+                    self._all_entries = None
                     self._built_at = time.monotonic()
+                    self._stat_gen += 1
             except OSError:
                 pass
             finally:
@@ -323,28 +343,40 @@ class RootTreeIndex:
 
         threading.Thread(target=_worker, name="mediaserve-tree-index", daemon=True).start()
 
-    def _ensure_dot_entries(self) -> list[TreeEntry]:
+    def _ensure_all_entries(self, base: list[TreeEntry]) -> list[TreeEntry]:
         with self._lock:
-            if self._dot_entries is not None:
-                return self._dot_entries
+            if self._all_entries is not None:
+                return self._all_entries
             dot_dirs = list(self._dot_dirs)
         if not dot_dirs:
-            return []
+            return base
         with self._dot_lock:
             with self._lock:
-                if self._dot_entries is not None:
-                    return self._dot_entries
+                if self._all_entries is not None:
+                    return self._all_entries
             extra: list[TreeEntry] = []
+            base_dirs = {te.rel_clean: te for te in base if te.is_dir}
             for sub_full, sub_rel, dir_te in dot_dirs:
                 sub_entries, sub_has_media, _ = self._scan_subtree(sub_full, sub_rel, True, skip_dots=False)
                 dir_te.has_media = sub_has_media
+                if sub_has_media:
+                    dir_te.has_dot_media = True
+                    probe = sub_rel
+                    while "/" in probe:
+                        probe = probe.rsplit("/", 1)[0]
+                        anc = base_dirs.get(probe)
+                        if anc is not None:
+                            anc.has_dot_media = True
                 extra.extend(sub_entries)
+            merged = list(base) + extra
+            merged.sort(key=_preorder_key)
             with self._lock:
                 self._dot_entries = extra
-            return extra
+                self._all_entries = merged
+            return merged
 
     def get_snapshot(self, include_dots: bool = False) -> tuple[list[TreeEntry], bool]:
-        """Return (entries, still_building). Phase 1 scandir skips dot-subtrees for sub-second startup."""
+        """Return (entries, still_building). Entries are pre-sorted in preorder."""
         now = time.monotonic()
         with self._lock:
             entries = self._entries
@@ -356,9 +388,7 @@ class RootTreeIndex:
                 self.warm_async(force=True)
             if age < self.HARD_TTL_SECS:
                 if include_dots:
-                    extra = self._ensure_dot_entries()
-                    if extra:
-                        return list(entries) + extra, False
+                    return self._ensure_all_entries(entries), False
                 return entries, False
 
         self.warm_async(force=(entries is None or age >= self.HARD_TTL_SECS))
@@ -369,7 +399,37 @@ class RootTreeIndex:
             else:
                 return [], (not ready)
         if include_dots:
-            extra = self._ensure_dot_entries()
-            if extra:
-                return base + extra, False
+            return self._ensure_all_entries(base), False
         return base, False
+
+    def warm_stats_async(self, entries: list[TreeEntry]) -> tuple[int, int, bool]:
+        """Populate stat() in a background thread for large size/mtime sorts.
+
+        Returns ``(done_count, total_count, in_progress)``.
+        """
+        total = len(entries)
+        done = sum(1 for te in entries if te.stat_loaded)
+        if done >= total:
+            return done, total, False
+        with self._lock:
+            gen = self._stat_gen
+            if self._stat_warming:
+                return done, total, True
+            self._stat_warming = True
+            pending = [te for te in entries if not te.stat_loaded]
+
+        def _stat_worker() -> None:
+            try:
+                for i, te in enumerate(pending):
+                    if self._stat_gen != gen:
+                        return
+                    if not te.stat_loaded:
+                        te.ensure_stat()
+                    if (i & 255) == 255:
+                        time.sleep(0.002)
+            finally:
+                with self._lock:
+                    self._stat_warming = False
+
+        threading.Thread(target=_stat_worker, name="mediaserve-stat-warm", daemon=True).start()
+        return done, total, True

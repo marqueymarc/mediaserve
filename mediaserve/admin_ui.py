@@ -7,9 +7,15 @@ from . import __version__
 from .cache import FFMPEG_INSTALL_HINT
 
 
-def render_admin_html(config_path: str, ffmpeg_available: bool, app_prefix: str = "") -> str:
+def render_admin_html(
+    config_path: str,
+    ffmpeg_available: bool,
+    app_prefix: str = "",
+    accent_color: str = "brick",
+) -> str:
     esc_cfg = html.escape(config_path)
     ap = app_prefix.rstrip("/")
+    esc_accent = html.escape(accent_color or "brick")
     ffmpeg_banner = ""
     if not ffmpeg_available:
         ffmpeg_banner = (
@@ -21,7 +27,7 @@ def render_admin_html(config_path: str, ffmpeg_available: bool, app_prefix: str 
             '</div>'
         )
     return f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-accent="{esc_accent}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -32,14 +38,30 @@ def render_admin_html(config_path: str, ffmpeg_available: bool, app_prefix: str 
 <link rel="icon" type="image/png" href="{html.escape(ap)}/favicon.png?v=3">
 <link rel="apple-touch-icon" href="{html.escape(ap)}/apple-touch-icon.png?v=3">
 <style>
-:root{{color-scheme:light dark;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--hover:#f2ece0;--ok:#2f6f4e;--warn-bg:#fff6e5;--warn-border:#d9a441}}
-@media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--hover:#2a241e;--ok:#5fb989;--warn-bg:#2a2214;--warn-border:#8a6828}}}}
-:root[data-theme="light"]{{color-scheme:light;--paper:#faf8f3;--ink:#252019;--muted:#60554b;--accent:#873a30;--line:#ded6c9;--border:#b7a797;--field:#fffdf8;--hover:#f2ece0;--ok:#2f6f4e;--warn-bg:#fff6e5;--warn-border:#d9a441}}
-:root[data-theme="dark"]{{color-scheme:dark;--paper:#181512;--ink:#ece4d8;--muted:#a99d8e;--accent:#d97b6c;--line:#332c25;--border:#54493e;--field:#221e1a;--hover:#2a241e;--ok:#5fb989;--warn-bg:#2a2214;--warn-border:#8a6828}}
+:root{{color-scheme:light dark;--paper:#f8f6f2;--ink:#1c1916;--muted:#6e655c;--accent:#a64d36;--line:rgba(28,25,22,.10);--border:rgba(28,25,22,.18);--field:#ffffff;--hover:#f1ede6;--ok:#2f6f4e;--warn-bg:#fff6e5;--warn-border:#d9a441}}
+@media(prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--paper:#131110;--ink:#f4efe9;--muted:#9e958b;--accent:#d4836a;--line:rgba(255,255,255,.09);--border:rgba(255,255,255,.16);--field:#1e1b19;--hover:#272320;--ok:#5fb989;--warn-bg:#2a2214;--warn-border:#8a6828}}}}
+:root[data-theme="light"]{{color-scheme:light;--paper:#f8f6f2;--ink:#1c1916;--muted:#6e655c;--accent:#a64d36;--line:rgba(28,25,22,.10);--border:rgba(28,25,22,.18);--field:#ffffff;--hover:#f1ede6;--ok:#2f6f4e;--warn-bg:#fff6e5;--warn-border:#d9a441}}
+:root[data-theme="dark"]{{color-scheme:dark;--paper:#131110;--ink:#f4efe9;--muted:#9e958b;--accent:#d4836a;--line:rgba(255,255,255,.09);--border:rgba(255,255,255,.16);--field:#1e1b19;--hover:#272320;--ok:#5fb989;--warn-bg:#2a2214;--warn-border:#8a6828}}
+:root[data-accent="ocean"]{{--accent:#256385}}
+:root[data-accent="sage"]{{--accent:#3d6b52}}
+:root[data-accent="amber"]{{--accent:#9a6522}}
+:root[data-accent="indigo"]{{--accent:#4c4f99}}
+:root[data-accent="slate"]{{--accent:#4a5568}}
+@media(prefers-color-scheme:dark){{:root:not([data-theme="light"])[data-accent="ocean"]{{--accent:#6aaad0}}:root:not([data-theme="light"])[data-accent="sage"]{{--accent:#7db896}}:root:not([data-theme="light"])[data-accent="amber"]{{--accent:#d9a45b}}:root:not([data-theme="light"])[data-accent="indigo"]{{--accent:#8e93e0}}:root:not([data-theme="light"])[data-accent="slate"]{{--accent:#94a3b8}}}}
+:root[data-theme="dark"][data-accent="ocean"]{{--accent:#6aaad0}}
+:root[data-theme="dark"][data-accent="sage"]{{--accent:#7db896}}
+:root[data-theme="dark"][data-accent="amber"]{{--accent:#d9a45b}}
+:root[data-theme="dark"][data-accent="indigo"]{{--accent:#8e93e0}}
+:root[data-theme="dark"][data-accent="slate"]{{--accent:#94a3b8}}
+.accent-swatches{{display:inline-flex;flex-wrap:wrap;gap:.45rem;align-items:center}}
+.accent-swatch{{display:inline-flex;align-items:center;gap:.38rem;padding:.28rem .65rem;border-radius:999px;border:1px solid var(--border);background:var(--paper);color:var(--ink);font-size:.82rem;cursor:pointer}}
+.accent-swatch .sw-dot{{width:.78rem;height:.78rem;border-radius:999px;flex:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.18)}}
+.accent-swatch[aria-pressed="true"]{{border-color:var(--accent);background:var(--hover);font-weight:600;box-shadow:0 0 0 1px var(--accent)}}
+.admin-close-btn{{min-width:2.35rem;min-height:2.35rem;padding:0 .55rem;justify-content:center;font-size:1.15rem;font-weight:600;border-radius:999px}}
 *{{box-sizing:border-box}}
 html,body{{overflow-x:clip;max-width:100%}}
 body{{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}}
-main{{max-width:62rem;margin:0 auto;padding:1.4rem 1.25rem 3rem}}
+main{{max-width:62rem;margin:0 auto;padding:max(1.4rem,calc(env(safe-area-inset-top) + .75rem)) max(1.25rem,env(safe-area-inset-right)) max(3rem,env(safe-area-inset-bottom)) max(1.25rem,env(safe-area-inset-left))}}
 header{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:.75rem;border-bottom:2px solid var(--line);padding-bottom:.75rem;margin-bottom:1.1rem}}
 h1{{margin:0;font-size:1.45rem;letter-spacing:-.02em}}
 .ver{{font-size:.82rem;color:var(--muted);font-weight:400;margin-left:.4rem}}
@@ -88,6 +110,10 @@ form input,form select{{width:100%;font:inherit;font-size:.9rem;color:var(--ink)
 details.adv{{margin-top:.8rem;border-top:1px solid var(--line);padding-top:.55rem}}
 details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 .form-acts{{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1rem}}
+.pw-msg{{font-size:.84rem;font-weight:600;margin-top:.45rem;min-height:1.1em;padding:.32rem .55rem;border-radius:6px;display:none}}
+.pw-msg.ok{{display:block;color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent);border:1px solid color-mix(in srgb,var(--ok) 35%,transparent)}}
+.pw-msg.err{{display:block;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent)}}
+.pw-msg.info{{display:block;color:var(--muted);background:var(--paper);border:1px solid var(--line)}}
 #msg{{font-size:.86rem;color:var(--muted);margin-top:.65rem;min-height:1.2em}}
 .hint{{font-size:.78rem;color:var(--muted);margin-top:.2rem}}
 </style>
@@ -101,9 +127,11 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 <div style="display:flex;gap:.55rem;align-items:center;flex-wrap:wrap">
 <label class="btn" style="cursor:pointer;gap:.35rem" title="Show only images, videos, and folders containing media"><input type="checkbox" id="hide-empty-toggle" style="margin:0"> Media only</label>
 <label class="btn" style="cursor:pointer;gap:.35rem" title="Allow Admin &amp; Hide from remote devices (e.g. Tailscale)"><input type="checkbox" id="remote-admin-toggle" style="margin:0"> Remote Admin</label>
+<label class="btn" style="cursor:pointer;gap:.35rem" title="Automatically lock protected roots &amp; private items when backgrounding or switching apps"><input type="checkbox" id="auto-lock-toggle" style="margin:0"> Auto-lock</label>
 <label class="btn" style="cursor:pointer;gap:.35rem"><input type="checkbox" id="dock-toggle" style="margin:0"> Dock icon</label>
 <button id="theme-btn" type="button" title="Toggle light / dark theme">◐ System</button>
-<a class="btn" href="{html.escape(ap)}/?roots=1">← Browse Roots</a>
+<a class="btn" href="{html.escape(ap)}/?roots=1">Roots</a>
+<button id="admin-close-btn" class="admin-close-btn" type="button" title="Close Admin and return to previous folder" aria-label="Close Admin">✕</button>
 </div>
 </header>
 {ffmpeg_banner}
@@ -162,6 +190,7 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 <button type="button" id="clear-apw-btn" class="danger">Remove Password</button>
 <button type="button" id="reset-apw-btn" class="danger">Forgot? Reset with Touch ID…</button>
 </div>
+<div id="apw-msg" class="pw-msg" role="status" aria-live="polite"></div>
 </details>
 
 <details class="adv" id="privacy-section">
@@ -175,6 +204,7 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 <button type="button" id="save-pw-btn">Set / Change Passcode</button>
 <button type="button" id="reset-pw-btn" class="danger">Forgot? Reset with Touch ID…</button>
 </div>
+<div id="pw-msg" class="pw-msg" role="status" aria-live="polite"></div>
 <div id="hidden-list-box" class="hint" style="margin-top:.65rem"></div>
 </details>
 
@@ -210,7 +240,18 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 </section>
 </div>
 <section class="panel" style="margin-top:1.25rem">
-<h2>Appearance &amp; Keyboard Shortcuts</h2>
+<h2>Appearance, Search &amp; Keyboard Shortcuts</h2>
+<div class="pref-row">
+<span style="font-size:.86rem;font-weight:600">Accent</span>
+<div id="admin-accent-swatches" class="accent-swatches" role="group" aria-label="Accent color">
+<button type="button" class="accent-swatch" data-accent-val="brick" aria-pressed="false"><span class="sw-dot" style="background:#b85a42"></span>Brick</button>
+<button type="button" class="accent-swatch" data-accent-val="ocean" aria-pressed="false"><span class="sw-dot" style="background:#3a82ab"></span>Ocean</button>
+<button type="button" class="accent-swatch" data-accent-val="sage" aria-pressed="false"><span class="sw-dot" style="background:#568c6e"></span>Sage</button>
+<button type="button" class="accent-swatch" data-accent-val="amber" aria-pressed="false"><span class="sw-dot" style="background:#be8238"></span>Amber</button>
+<button type="button" class="accent-swatch" data-accent-val="indigo" aria-pressed="false"><span class="sw-dot" style="background:#666ab8"></span>Indigo</button>
+<button type="button" class="accent-swatch" data-accent-val="slate" aria-pressed="false"><span class="sw-dot" style="background:#6b7c93"></span>Slate</button>
+</div>
+</div>
 <div class="pref-row">
 <span style="font-size:.86rem;font-weight:600">Theme</span>
 <div id="admin-theme-pills" class="theme-pills" role="group" aria-label="Color theme">
@@ -246,6 +287,21 @@ details.adv summary{{cursor:pointer;font-size:.83rem;color:var(--muted)}}
 <li><span>Fullscreen</span><span><kbd>F</kbd></span></li>
 <li><span>Zoom / reset</span><span><kbd>Z</kbd> <kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd></span></li>
 <li><span>Close viewer / popup</span><span><kbd>Esc</kbd></span></li>
+</ul>
+</div>
+<div class="crib-col">
+<h3>Search Syntax</h3>
+<ul class="crib-list">
+<li><span>Exact phrase</span><span><kbd>"summer trip"</kbd></span></li>
+<li><span>Match either (OR)</span><span><kbd>beach OR sunset</kbd></span></li>
+<li><span>Exclude term</span><span><kbd>trip -draft</kbd></span></li>
+<li><span>Grouping</span><span><kbd>(jpg OR png)</kbd></span></li>
+<li><span>By label / tag</span><span><kbd>label:fav</kbd></span></li>
+<li><span>By file extension</span><span><kbd>ext:mp4</kbd></span></li>
+<li><span>By media type</span><span><kbd>type:video</kbd></span></li>
+<li><span>By folder path</span><span><kbd>path:2025/12</kbd></span></li>
+<li><span>Favorites / labeled</span><span><kbd>is:fav</kbd> <kbd>is:labeled</kbd></span></li>
+<li><span>Unlabeled / private</span><span><kbd>is:unlabeled</kbd> <kbd>is:hidden</kbd></span></li>
 </ul>
 </div>
 </div>
@@ -444,6 +500,12 @@ async function loadRoots() {{
   if (hideEmptyCb && typeof data.hide_empty_media_dirs === 'boolean') hideEmptyCb.checked = data.hide_empty_media_dirs;
   const remoteCb = document.getElementById('remote-admin-toggle');
   if (remoteCb && typeof data.allow_remote_admin === 'boolean') remoteCb.checked = data.allow_remote_admin;
+  const autoLockCb = document.getElementById('auto-lock-toggle');
+  if (autoLockCb && typeof data.auto_lock_on_background === 'boolean') autoLockCb.checked = data.auto_lock_on_background;
+  if (typeof data.accent_color === 'string' && data.accent_color) {{
+    document.documentElement.dataset.accent = data.accent_color;
+    syncAccentSwatches();
+  }}
   currentRoots = data.roots || [];
   if (!currentRoots.length) {{
     listEl.innerHTML = '<p class="sub">No roots configured yet. Add one on the right.</p>';
@@ -524,6 +586,16 @@ listEl.addEventListener('click', async (e) => {{
   }}
 }});
 
+const apwMsgEl = document.getElementById('apw-msg');
+const pwMsgEl = document.getElementById('pw-msg');
+function setPwStatus(el, kind, text) {{
+  if (el) {{
+    el.className = 'pw-msg' + (kind ? (' ' + kind) : '');
+    el.textContent = text || '';
+  }}
+  if (text) msgEl.textContent = text;
+}}
+
 form.addEventListener('submit', async (e) => {{
   e.preventDefault();
   const payload = {{
@@ -555,6 +627,8 @@ form.addEventListener('submit', async (e) => {{
   const data = await resp.json().catch(() => ({{}}));
   if (!resp.ok) {{ msgEl.textContent = data.error || 'Could not save root.'; return; }}
   msgEl.textContent = 'Saved ' + payload.slug + '.';
+  if (fNewApw.value) await applyAccessPasscodeChange();
+  if (fNewPw.value) await applyHiddenPasscodeChange();
   loadRoots();
 }});
 
@@ -576,39 +650,59 @@ hiddenListBox.addEventListener('click', async (e) => {{
   }}
 }});
 
-saveApwBtn.addEventListener('click', async () => {{
+async function applyAccessPasscodeChange() {{
   const slug = fSlug.value.trim().toLowerCase();
-  if (!slug) {{ msgEl.textContent = 'Select or save a root first.'; return; }}
-  msgEl.textContent = 'Updating root open password…';
-  const resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/access-passcode', {{
-    method: 'POST',
-    headers: {{'Content-Type': 'application/json'}},
-    body: JSON.stringify({{current_passcode: fCurApw.value, new_passcode: fNewApw.value}}),
+  if (!slug) {{ setPwStatus(apwMsgEl, 'err', '✕ Select or save a root first.'); return false; }}
+  if (fNewApw.value && fNewApw.value.length < 4) {{
+    setPwStatus(apwMsgEl, 'err', '✕ New password must be at least 4 characters.');
+    return false;
+  }}
+  setPwStatus(apwMsgEl, 'info', 'Updating root open password…');
+  saveApwBtn.disabled = true;
+  try {{
+    const resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/access-passcode', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{current_passcode: fCurApw.value, new_passcode: fNewApw.value}}),
+    }});
+    const data = await resp.json().catch(() => ({{}}));
+    if (!resp.ok) {{
+      setPwStatus(apwMsgEl, 'err', '✕ ' + (data.error || 'Could not update password.'));
+      return false;
+    }}
+    fCurApw.value = '';
+    fNewApw.value = '';
+    setPwStatus(apwMsgEl, 'ok', data.has_access_passcode ? '✓ Root open password saved.' : '✓ Root open password removed.');
+    await loadRoots();
+    const updated = currentRoots.find((x) => x.config.slug === slug);
+    if (updated) fillForm(updated.config);
+    return true;
+  }} finally {{
+    saveApwBtn.disabled = false;
+  }}
+}}
+saveApwBtn.addEventListener('click', applyAccessPasscodeChange);
+for (const inp of [fCurApw, fNewApw]) {{
+  inp.addEventListener('keydown', (e) => {{
+    if (e.key === 'Enter') {{ e.preventDefault(); applyAccessPasscodeChange(); }}
   }});
-  const data = await resp.json().catch(() => ({{}}));
-  fCurApw.value = '';
-  fNewApw.value = '';
-  msgEl.textContent = resp.ok ? (data.has_access_passcode ? 'Root open password updated.' : 'Root open password removed.') : (data.error || 'Could not update password.');
-  await loadRoots();
-  const updated = currentRoots.find((x) => x.config.slug === slug);
-  if (updated) fillForm(updated.config);
-}});
+}}
 
 clearApwBtn.addEventListener('click', async () => {{
   const slug = fSlug.value.trim().toLowerCase();
-  if (!slug) {{ msgEl.textContent = 'Select a root first.'; return; }}
+  if (!slug) {{ setPwStatus(apwMsgEl, 'err', '✕ Select a root first.'); return; }}
   if (!window.confirm('Remove the open password requirement for "' + slug + '"?')) return;
   const cur = fCurApw.value;
   let resp;
   if (cur) {{
-    msgEl.textContent = 'Removing root open password…';
+    setPwStatus(apwMsgEl, 'info', 'Removing root open password…');
     resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/access-passcode', {{
       method: 'POST',
       headers: {{'Content-Type': 'application/json'}},
       body: JSON.stringify({{current_passcode: cur, new_passcode: ''}}),
     }});
   }} else {{
-    msgEl.textContent = 'Waiting for macOS Touch ID / password to remove root open password…';
+    setPwStatus(apwMsgEl, 'info', 'Waiting for macOS Touch ID / password…');
     resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/reset-access-passcode', {{
       method: 'POST',
       headers: {{'Content-Type': 'application/json'}},
@@ -616,9 +710,13 @@ clearApwBtn.addEventListener('click', async () => {{
     }});
   }}
   const data = await resp.json().catch(() => ({{}}));
+  if (!resp.ok) {{
+    setPwStatus(apwMsgEl, 'err', '✕ ' + (data.error || 'Could not remove password.'));
+    return;
+  }}
   fCurApw.value = '';
   fNewApw.value = '';
-  msgEl.textContent = resp.ok ? 'Root open password removed.' : (data.error || 'Could not remove password.');
+  setPwStatus(apwMsgEl, 'ok', '✓ Root open password removed.');
   await loadRoots();
   const updated = currentRoots.find((x) => x.config.slug === slug);
   if (updated) fillForm(updated.config);
@@ -626,53 +724,89 @@ clearApwBtn.addEventListener('click', async () => {{
 
 resetApwBtn.addEventListener('click', async () => {{
   const slug = fSlug.value.trim().toLowerCase();
-  if (!slug) {{ msgEl.textContent = 'Select a root first.'; return; }}
-  msgEl.textContent = 'Waiting for macOS Touch ID / password…';
+  if (!slug) {{ setPwStatus(apwMsgEl, 'err', '✕ Select a root first.'); return; }}
+  if (fNewApw.value && fNewApw.value.length < 4) {{
+    setPwStatus(apwMsgEl, 'err', '✕ New password must be at least 4 characters.');
+    return;
+  }}
+  setPwStatus(apwMsgEl, 'info', 'Waiting for macOS Touch ID / password…');
   const resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/reset-access-passcode', {{
     method: 'POST',
     headers: {{'Content-Type': 'application/json'}},
     body: JSON.stringify({{new_passcode: fNewApw.value}}),
   }});
   const data = await resp.json().catch(() => ({{}}));
+  if (!resp.ok) {{
+    setPwStatus(apwMsgEl, 'err', '✕ ' + (data.error || 'Authentication failed.'));
+    return;
+  }}
   fCurApw.value = '';
   fNewApw.value = '';
-  msgEl.textContent = resp.ok ? (data.has_access_passcode ? 'Root open password reset via Touch ID.' : 'Root open password cleared via Touch ID.') : (data.error || 'Authentication failed.');
+  setPwStatus(apwMsgEl, 'ok', data.has_access_passcode ? '✓ Root open password reset via Touch ID.' : '✓ Root open password cleared via Touch ID.');
   await loadRoots();
   const updated = currentRoots.find((x) => x.config.slug === slug);
   if (updated) fillForm(updated.config);
 }});
 
-savePwBtn.addEventListener('click', async () => {{
+async function applyHiddenPasscodeChange() {{
   const slug = fSlug.value.trim().toLowerCase();
-  if (!slug) {{ msgEl.textContent = 'Select or save a root first.'; return; }}
-  msgEl.textContent = 'Updating passcode…';
-  const resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/passcode', {{
-    method: 'POST',
-    headers: {{'Content-Type': 'application/json'}},
-    body: JSON.stringify({{current_passcode: fCurPw.value, new_passcode: fNewPw.value}}),
+  if (!slug) {{ setPwStatus(pwMsgEl, 'err', '✕ Select or save a root first.'); return false; }}
+  if (fNewPw.value && fNewPw.value.length < 4) {{
+    setPwStatus(pwMsgEl, 'err', '✕ New passcode must be at least 4 characters.');
+    return false;
+  }}
+  setPwStatus(pwMsgEl, 'info', 'Updating hidden-items passcode…');
+  savePwBtn.disabled = true;
+  try {{
+    const resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/passcode', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{current_passcode: fCurPw.value, new_passcode: fNewPw.value}}),
+    }});
+    const data = await resp.json().catch(() => ({{}}));
+    if (!resp.ok) {{
+      setPwStatus(pwMsgEl, 'err', '✕ ' + (data.error || 'Could not update passcode.'));
+      return false;
+    }}
+    fCurPw.value = '';
+    fNewPw.value = '';
+    setPwStatus(pwMsgEl, 'ok', data.has_passcode ? '✓ Hidden-items passcode saved.' : '✓ Hidden-items passcode cleared.');
+    await loadRoots();
+    const updated = currentRoots.find((x) => x.config.slug === slug);
+    if (updated) fillForm(updated.config);
+    return true;
+  }} finally {{
+    savePwBtn.disabled = false;
+  }}
+}}
+savePwBtn.addEventListener('click', applyHiddenPasscodeChange);
+for (const inp of [fCurPw, fNewPw]) {{
+  inp.addEventListener('keydown', (e) => {{
+    if (e.key === 'Enter') {{ e.preventDefault(); applyHiddenPasscodeChange(); }}
   }});
-  const data = await resp.json().catch(() => ({{}}));
-  fCurPw.value = '';
-  fNewPw.value = '';
-  msgEl.textContent = resp.ok ? (data.has_passcode ? 'Passcode updated.' : 'Passcode cleared.') : (data.error || 'Could not update passcode.');
-  await loadRoots();
-  const updated = currentRoots.find((x) => x.config.slug === slug);
-  if (updated) fillForm(updated.config);
-}});
+}}
 
 resetPwBtn.addEventListener('click', async () => {{
   const slug = fSlug.value.trim().toLowerCase();
-  if (!slug) {{ msgEl.textContent = 'Select a root first.'; return; }}
-  msgEl.textContent = 'Waiting for macOS Touch ID / password…';
+  if (!slug) {{ setPwStatus(pwMsgEl, 'err', '✕ Select a root first.'); return; }}
+  if (fNewPw.value && fNewPw.value.length < 4) {{
+    setPwStatus(pwMsgEl, 'err', '✕ New passcode must be at least 4 characters.');
+    return;
+  }}
+  setPwStatus(pwMsgEl, 'info', 'Waiting for macOS Touch ID / password…');
   const resp = await fetch(AP + '/_admin/api/roots/' + encodeURIComponent(slug) + '/reset-passcode', {{
     method: 'POST',
     headers: {{'Content-Type': 'application/json'}},
     body: JSON.stringify({{new_passcode: fNewPw.value}}),
   }});
   const data = await resp.json().catch(() => ({{}}));
+  if (!resp.ok) {{
+    setPwStatus(pwMsgEl, 'err', '✕ ' + (data.error || 'Authentication failed.'));
+    return;
+  }}
   fCurPw.value = '';
   fNewPw.value = '';
-  msgEl.textContent = resp.ok ? (data.has_passcode ? 'Passcode reset via Touch ID.' : 'Passcode cleared via Touch ID.') : (data.error || 'Authentication failed.');
+  setPwStatus(pwMsgEl, 'ok', data.has_passcode ? '✓ Hidden-items passcode reset via Touch ID.' : '✓ Hidden-items passcode cleared via Touch ID.');
   await loadRoots();
   const updated = currentRoots.find((x) => x.config.slug === slug);
   if (updated) fillForm(updated.config);
@@ -702,6 +836,18 @@ if (remoteAdminToggle) {{
   }});
 }}
 
+const autoLockToggle = document.getElementById('auto-lock-toggle');
+if (autoLockToggle) {{
+  autoLockToggle.addEventListener('change', async () => {{
+    const resp = await fetch(AP + '/_admin/api/settings', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{auto_lock_on_background: autoLockToggle.checked}}),
+    }});
+    if (resp.ok) msgEl.textContent = autoLockToggle.checked ? 'Auto-lock on background enabled for protected roots & private items.' : 'Auto-lock on background disabled.';
+  }});
+}}
+
 const dockToggle = document.getElementById('dock-toggle');
 if (dockToggle) {{
   dockToggle.addEventListener('change', async () => {{
@@ -724,7 +870,51 @@ function applyAdminTheme(val) {{
     document.documentElement.dataset.theme = val;
     try {{ localStorage.setItem('ms.theme', val); }} catch {{}}
   }}
-  syncThemeBtn();
+  const accentSwatches = [...document.querySelectorAll('#admin-accent-swatches button[data-accent-val]')];
+function syncAccentSwatches() {{
+  const cur = document.documentElement.dataset.accent || 'brick';
+  for (const b of accentSwatches) {{
+    b.setAttribute('aria-pressed', String(b.dataset.accentVal === cur));
+  }}
+}}
+for (const b of accentSwatches) {{
+  b.addEventListener('click', async () => {{
+    const val = b.dataset.accentVal || 'brick';
+    document.documentElement.dataset.accent = val;
+    syncAccentSwatches();
+    const resp = await fetch(AP + '/_admin/api/settings', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{accent_color: val}}),
+    }});
+    if (resp.ok) msgEl.textContent = 'Accent color set to ' + val + '.';
+  }});
+}}
+syncAccentSwatches();
+
+const adminCloseBtn = document.getElementById('admin-close-btn');
+if (adminCloseBtn) {{
+  adminCloseBtn.addEventListener('click', () => {{
+    try {{
+      const ret = new URLSearchParams(location.search).get('return') || '';
+      if (ret && ret.startsWith('/') && !ret.startsWith('//')) {{
+        location.assign(ret);
+        return;
+      }}
+      if (document.referrer) {{
+        const ref = new URL(document.referrer);
+        if (ref.origin === location.origin && !ref.pathname.endsWith('/_admin')) {{
+          location.assign(ref.href);
+          return;
+        }}
+      }}
+    }} catch {{}}
+    if (history.length > 1) history.back();
+    else location.assign(AP + '/?roots=1');
+  }});
+}}
+
+syncThemeBtn();
 }}
 function syncThemeBtn() {{
   const cur = document.documentElement.dataset.theme || 'auto';
@@ -745,6 +935,50 @@ if (themeBtn) {{
 for (const b of themePills) {{
   b.addEventListener('click', () => applyAdminTheme(b.dataset.themeVal || 'auto'));
 }}
+const accentSwatches = [...document.querySelectorAll('#admin-accent-swatches button[data-accent-val]')];
+function syncAccentSwatches() {{
+  const cur = document.documentElement.dataset.accent || 'brick';
+  for (const b of accentSwatches) {{
+    b.setAttribute('aria-pressed', String(b.dataset.accentVal === cur));
+  }}
+}}
+for (const b of accentSwatches) {{
+  b.addEventListener('click', async () => {{
+    const val = b.dataset.accentVal || 'brick';
+    document.documentElement.dataset.accent = val;
+    syncAccentSwatches();
+    const resp = await fetch(AP + '/_admin/api/settings', {{
+      method: 'POST',
+      headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{accent_color: val}}),
+    }});
+    if (resp.ok) msgEl.textContent = 'Accent color set to ' + val + '.';
+  }});
+}}
+syncAccentSwatches();
+
+const adminCloseBtn = document.getElementById('admin-close-btn');
+if (adminCloseBtn) {{
+  adminCloseBtn.addEventListener('click', () => {{
+    try {{
+      const ret = new URLSearchParams(location.search).get('return') || '';
+      if (ret && ret.startsWith('/') && !ret.startsWith('//')) {{
+        location.assign(ret);
+        return;
+      }}
+      if (document.referrer) {{
+        const ref = new URL(document.referrer);
+        if (ref.origin === location.origin && !ref.pathname.endsWith('/_admin')) {{
+          location.assign(ref.href);
+          return;
+        }}
+      }}
+    }} catch {{}}
+    if (history.length > 1) history.back();
+    else location.assign(AP + '/?roots=1');
+  }});
+}}
+
 syncThemeBtn();
 
 const _isStandalonePwa = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;

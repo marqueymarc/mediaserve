@@ -45,21 +45,24 @@
 
     function clearKenBurns(im) {
       if (!im) return;
+      im._kbSeq = (im._kbSeq || 0) + 1;
       im.style.transition = '';
       im.style.transformOrigin = '';
       im.style.willChange = '';
       if (!cfg.isZoomed()) im.style.transform = '';
     }
 
-    function startKenBurns(im) {
+    function startKenBurns(im, preloadedDims) {
       if (!im || kbMode === 'off' || !cfg.isSlideshowActive() || cfg.isZoomed()) {
         clearKenBurns(im);
         return;
       }
+      const seq = (im._kbSeq || 0) + 1;
+      im._kbSeq = seq;
       const run = () => {
-        if (!im || kbMode === 'off' || !cfg.isSlideshowActive() || im !== cfg.getActiveImg() || cfg.isZoomed()) return;
-        const nw = im.naturalWidth || 800;
-        const nh = im.naturalHeight || 600;
+        if (!im || im._kbSeq !== seq || kbMode === 'off' || !cfg.isSlideshowActive() || im !== cfg.getActiveImg() || cfg.isZoomed()) return;
+        const nw = im.naturalWidth || (preloadedDims && preloadedDims.naturalWidth) || 800;
+        const nh = im.naturalHeight || (preloadedDims && preloadedDims.naturalHeight) || 600;
         const fw = (cfg.frameEl && cfg.frameEl.clientWidth) || window.innerWidth || 1000;
         const fh = (cfg.frameEl && cfg.frameEl.clientHeight) || window.innerHeight || 700;
         const imgAspect = nw / Math.max(1, nh);
@@ -117,11 +120,13 @@
         im.style.transformOrigin = 'center center';
         im.style.transform = `translate3d(${dx0.toFixed(1)}px, ${dy0.toFixed(1)}px, 0) scale(${s0.toFixed(4)})`;
         void im.offsetWidth;
-        const dur = Math.max(2, (Number(cfg.getDurationSec()) || 5) + 0.6);
+        const dur = Math.max(2, (Number(cfg.getDurationSec()) || 5) + 1.8);
         im.style.transition = `transform ${dur.toFixed(2)}s linear`;
         im.style.transform = `translate3d(${dx1.toFixed(1)}px, ${dy1.toFixed(1)}px, 0) scale(${s1.toFixed(4)})`;
       };
-      if (im.complete && im.naturalWidth > 0) run();
+      const hasDims = (im.complete && im.naturalWidth > 0)
+        || (preloadedDims && preloadedDims.naturalWidth > 0 && preloadedDims.naturalHeight > 0);
+      if (hasDims) run();
       else im.addEventListener('load', run, {once: true});
     }
 
@@ -165,17 +170,27 @@
       );
       const pxCount = outgoingImg ? ((outgoingImg.naturalWidth || 0) * (outgoingImg.naturalHeight || 0)) : 0;
       if (isTouch || pxCount > 6000000) {
+        const target = cfg.getActiveImg();
+        if (target) {
+          if (target._xfadeTimer) { clearTimeout(target._xfadeTimer); target._xfadeTimer = null; }
+          target.style.transition = 'none';
+          target.style.opacity = '0.15';
+        }
         onSwap();
         const incoming = cfg.getActiveImg();
         if (incoming) {
           const prevTrans = incoming.style.transition;
-          incoming.style.opacity = '0.15';
-          void incoming.offsetWidth;
-          incoming.style.transition = (prevTrans ? prevTrans + ', ' : '') + `opacity ${Math.min(300, cfg.xfadeMs)}ms ease-out`;
+          if (!prevTrans || prevTrans === 'none') {
+            incoming.style.opacity = '0.15';
+            void incoming.offsetWidth;
+          }
+          const fadeMs = Math.min(300, cfg.xfadeMs);
+          incoming.style.transition = (prevTrans && prevTrans !== 'none' ? prevTrans + ', ' : '') + `opacity ${fadeMs}ms ease-out`;
           incoming.style.opacity = '1';
-          setTimeout(() => {
+          incoming._xfadeTimer = setTimeout(() => {
+            incoming._xfadeTimer = null;
             if (incoming) incoming.style.opacity = '';
-          }, Math.min(300, cfg.xfadeMs) + 60);
+          }, fadeMs + 60);
         }
         return;
       }

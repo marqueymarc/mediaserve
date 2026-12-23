@@ -409,6 +409,14 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
   const labelFilterSel = document.getElementById('label-filter-sel');
   const openMgrBtn = document.getElementById('open-label-mgr');
   const activeChipsEl = document.getElementById('active-label-chips');
+  const lblPickerBtn = document.getElementById('lbl-picker-btn');
+  const lblPanel = document.getElementById('lbl-panel');
+  const lblPanelSearch = document.getElementById('lbl-panel-search');
+  const lblPanelGrid = document.getElementById('lbl-panel-grid');
+  const lblPanelClose = document.getElementById('lbl-panel-close');
+  const lblPanelMgr = document.getElementById('lbl-panel-mgr');
+  const lblPanelClear = document.getElementById('lbl-panel-clear');
+  const lblPanelMode = document.getElementById('lbl-panel-mode');
   const mgrDlg = document.getElementById('manage-labels-dlg');
   const mgrList = document.getElementById('mgr-labels-list');
   const mgrNewForm = document.getElementById('mgr-new-label-form');
@@ -467,11 +475,125 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     else addFilterLabel(FAVORITES_ID);
   }
 
+  function renderLabelPanel() {
+    if (!lblPanelGrid) return;
+    const q = lblPanelSearch ? lblPanelSearch.value.trim().toLowerCase() : '';
+    const allLbls = orderedLabels();
+    const fsList = [...fsTagsById.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}));
+    lblPanelGrid.replaceChildren();
+    let shown = 0;
+    for (const lbl of allLbls) {
+      if (q && !lbl.name.toLowerCase().includes(q)) continue;
+      const isOn = activeLabels.includes(lbl.id);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'active-lbl-chip' + (isOn ? ' is-active' : '');
+      chip.setAttribute('aria-pressed', String(isOn));
+      const count = lbl.items.length;
+      const prefix = lbl.id === FAVORITES_ID ? (isOn ? '★ ' : '☆ ') : '';
+      chip.innerHTML = escHtml(prefix + lbl.name) + (count ? ' <span class="lbl-cnt">' + count + '</span>' : '');
+      chip.addEventListener('click', () => {
+        if (activeLabels.includes(lbl.id)) removeFilterLabel(lbl.id);
+        else addFilterLabel(lbl.id);
+      });
+      lblPanelGrid.append(chip);
+      shown++;
+    }
+    for (const ft of fsList) {
+      if (q && !ft.name.toLowerCase().includes(q)) continue;
+      const isOn = activeLabels.includes(ft.id);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'active-lbl-chip' + (isOn ? ' is-active' : '');
+      chip.setAttribute('aria-pressed', String(isOn));
+      chip.innerHTML = '<span class="fs-dot c-' + (ft.color || 0) + '"></span>' + escHtml(ft.name);
+      chip.addEventListener('click', () => {
+        if (activeLabels.includes(ft.id)) removeFilterLabel(ft.id);
+        else addFilterLabel(ft.id);
+      });
+      lblPanelGrid.append(chip);
+      shown++;
+    }
+    if (shown === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'lbl-panel-empty';
+      empty.textContent = q ? 'No labels match "' + lblPanelSearch.value.trim() + '"' : 'No labels yet — click Manage to create one.';
+      lblPanelGrid.append(empty);
+    }
+    if (lblPanelMode) {
+      lblPanelMode.hidden = activeLabels.length < 2;
+      lblPanelMode.textContent = labelMode === 'all' ? 'Match: All' : 'Match: Any';
+    }
+    if (lblPanelClear) {
+      lblPanelClear.hidden = activeLabels.length === 0;
+    }
+  }
+
+  const lblBackdrop = document.getElementById('lbl-backdrop');
+  function setLabelPanelOpen(open) {
+    if (!lblPanel) return;
+    lblPanel.hidden = !open;
+    if (lblBackdrop) lblBackdrop.hidden = !open;
+    if (lblPickerBtn) {
+      lblPickerBtn.setAttribute('aria-expanded', String(open));
+    }
+    if (open) {
+      renderLabelPanel();
+    }
+  }
+
+  if (lblPickerBtn && lblPanel) {
+    lblPickerBtn.addEventListener('click', () => setLabelPanelOpen(lblPanel.hidden));
+  }
+  if (lblBackdrop) {
+    lblBackdrop.addEventListener('click', () => setLabelPanelOpen(false));
+  }
+  if (lblPanelClose) {
+    lblPanelClose.addEventListener('click', () => setLabelPanelOpen(false));
+  }
+  if (lblPanelSearch) {
+    lblPanelSearch.addEventListener('input', renderLabelPanel);
+    lblPanelSearch.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (lblPanelSearch.value) { lblPanelSearch.value = ''; renderLabelPanel(); }
+        else setLabelPanelOpen(false);
+      }
+    });
+  }
+  if (lblPanelMode) {
+    lblPanelMode.addEventListener('click', () => {
+      labelMode = labelMode === 'all' ? 'any' : 'all';
+      syncUi();
+      onChange('filter');
+    });
+  }
+  if (lblPanelClear) {
+    lblPanelClear.addEventListener('click', () => setActiveLabels([], 'all', true));
+  }
+  if (lblPanelMgr) {
+    lblPanelMgr.addEventListener('click', () => {
+      setLabelPanelOpen(false);
+      openManagerDialog();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && lblPanel && !lblPanel.hidden) {
+      setLabelPanelOpen(false);
+    }
+  });
+
   function syncUi() {
     if (favOnlyBtn) {
       const active = activeLabels.includes(FAVORITES_ID);
       favOnlyBtn.setAttribute('aria-pressed', String(active));
-      favOnlyBtn.textContent = active ? '★ Favorites' : '☆ Favorites';
+      favOnlyBtn.innerHTML = (active ? SVG_STAR_ON : SVG_STAR_OFF) + '<span class="fav-btn-txt"> Favorites</span>';
+      favOnlyBtn.title = active ? 'Showing Favorites (click to clear)' : 'Show Favorites';
+    }
+    if (lblPickerBtn) {
+      const n = activeLabels.length;
+      lblPickerBtn.setAttribute('aria-pressed', String(n > 0));
+      lblPickerBtn.innerHTML = SVG_TAG + '<span class="lbl-btn-txt"> Labels</span>' + (n > 0 ? ' <span class="lbl-btn-cnt">' + n + '</span>' : '');
+      lblPickerBtn.title = n > 0 ? ('Labels (' + n + ' active)') : 'Browse & filter all labels';
     }
     if (labelFilterSel) {
       labelFilterSel.replaceChildren(new Option('🏷 Filter label…', ''));
@@ -501,13 +623,13 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
           if (!lbl && !ft && !lid.startsWith('fs:')) continue;
           const chip = document.createElement('button');
           chip.type = 'button';
-          chip.className = 'active-lbl-chip';
+          chip.className = 'active-lbl-chip is-active';
           const dispName = lbl ? lbl.name : (ft ? ft.name : lid.slice(3));
           chip.title = 'Remove label filter "' + dispName + '"';
           if (ft) {
             chip.innerHTML = '<span class="fs-dot c-' + (ft.color || 0) + '"></span>' + escHtml(dispName) + ' ×';
           } else {
-            chip.textContent = (lid === FAVORITES_ID ? '★ ' : '🏷 ') + dispName + ' ×';
+            chip.textContent = (lid === FAVORITES_ID ? '★ ' : '') + dispName + ' ×';
           }
           chip.addEventListener('click', () => removeFilterLabel(lid));
           activeChipsEl.append(chip);
@@ -516,8 +638,8 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
           const modeBtn = document.createElement('button');
           modeBtn.type = 'button';
           modeBtn.className = 'lbl-mode-btn';
-          modeBtn.textContent = labelMode === 'all' ? 'Match: ALL (AND)' : 'Match: ANY (OR)';
-          modeBtn.title = 'Click to toggle between matching all labels (AND) or any label (OR)';
+          modeBtn.textContent = labelMode === 'all' ? 'Match: All' : 'Match: Any';
+          modeBtn.title = 'Toggle between matching all labels (AND) or any label (OR)';
           modeBtn.addEventListener('click', () => {
             labelMode = labelMode === 'all' ? 'any' : 'all';
             syncUi();
@@ -528,11 +650,12 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
         const clearBtn = document.createElement('button');
         clearBtn.type = 'button';
         clearBtn.className = 'lbl-mode-btn';
-        clearBtn.textContent = 'Clear labels';
+        clearBtn.textContent = '✕ Clear';
         clearBtn.addEventListener('click', () => setActiveLabels([], 'all', true));
         activeChipsEl.append(clearBtn);
       }
     }
+    if (lblPanel && !lblPanel.hidden) renderLabelPanel();
     if (mgrDlg && mgrDlg.open) renderManagerList();
     if (itemDlg && itemDlg.open && editingPath) renderItemOptions();
   }
@@ -795,13 +918,17 @@ window.createMediaServeLabels = function createMediaServeLabels(opts) {
     return '<div class="item-labels">' + parts.join('') + '</div>';
   }
 
+  const SVG_STAR_EMPTY = '<svg class="act-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+  const SVG_STAR_FULL = '<svg class="act-svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+  const SVG_TAG = '<svg class="act-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/></svg>';
+
   function renderRowButtonsHtml(itemPath, title) {
     const fav = isFavorited(itemPath);
     const dirFav = isDirectlyFavorited(itemPath);
     const favTitle = dirFav ? 'Remove from Favorites' : (fav ? 'Favorited via parent folder (click to also favorite directly)' : 'Add to Favorites');
     return (
-      '<button type="button" class="fav-act" data-fav-path="' + escHtml(itemPath) + '" aria-pressed="' + (fav ? 'true' : 'false') + '" title="' + escHtml(favTitle) + '">' + (fav ? '★' : '☆') + '</button>' +
-      '<button type="button" class="lbl-act" data-lbl-path="' + escHtml(itemPath) + '" data-lbl-title="' + escHtml(title) + '" title="Edit labels">🏷</button>'
+      '<button type="button" class="fav-act" data-fav-path="' + escHtml(itemPath) + '" aria-pressed="' + (fav ? 'true' : 'false') + '" title="' + escHtml(favTitle) + '">' + (fav ? SVG_STAR_FULL : SVG_STAR_EMPTY) + '</button>' +
+      '<button type="button" class="lbl-act" data-lbl-path="' + escHtml(itemPath) + '" data-lbl-title="' + escHtml(title) + '" title="Edit labels">' + SVG_TAG + '</button>'
     );
   }
 
